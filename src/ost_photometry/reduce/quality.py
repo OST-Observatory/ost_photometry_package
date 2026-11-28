@@ -30,6 +30,7 @@ from ..fits_headers import (
     mark_frame_rejected,
     pixel_scale_from_header,
     set_frame_weight,
+    update_path,
 )
 from ..fwhm import (
     _finder_roundness_column,
@@ -87,7 +88,7 @@ def _header_float(header: Mapping[str, object], key: str) -> float:
 
 def _update_primary_header(path: Path, cards: Mapping[str, tuple[object, str]]) -> None:
     """Set ``key = (value, comment)`` cards on the primary header in place."""
-    with fits.open(path, mode="update") as hdul:
+    with fits.open(update_path(path), mode="update") as hdul:
         header = hdul[0].header
         for key, (value, comment) in cards.items():
             if isinstance(value, str):
@@ -623,7 +624,7 @@ def write_weights_to_headers(table: Table, image_dir: str | Path) -> int:
         path = image_dir / str(row["file"])
         if not path.is_file():
             continue
-        with fits.open(path, mode="update") as hdul:
+        with fits.open(update_path(path), mode="update") as hdul:
             set_frame_weight(hdul[0].header, weight)
             hdul[0].header.comments["FRMWGHT"] = "Relative stack weight (mean 1 per filter)"
             hdul.flush()
@@ -650,7 +651,7 @@ def move_rejected_frames(
         source = image_dir / str(row["file"])
         if not source.is_file():
             continue
-        with fits.open(source, mode="update") as hdul:
+        with fits.open(update_path(source), mode="update") as hdul:
             mark_frame_rejected(hdul[0].header, reason=str(row["reject_reason"]))
             hdul.flush()
         target = rejected_dir / source.name

@@ -24,7 +24,7 @@ from astropy.nddata import CCDData
 from astropy.table import Table
 
 from ...archive.cache import safe_name
-from ...fits_headers import clear_cosmics_identified, cosmics_identified
+from ...fits_headers import clear_cosmics_identified, cosmics_identified, update_path
 from ...wcs import pointing_from_header
 from .. import registration
 from ..detector_noise import (
@@ -289,7 +289,7 @@ def add_pointing_hints(directory: str | Path, ra_deg: object, dec_deg: object) -
     for path in sorted(Path(directory).iterdir()):
         if path.suffix.lower() not in (".fit", ".fits", ".fts"):
             continue
-        with fits.open(path, mode="update") as hdul:
+        with fits.open(update_path(path), mode="update") as hdul:
             header = hdul[0].header
             if pointing_from_header(header) is not None:
                 continue

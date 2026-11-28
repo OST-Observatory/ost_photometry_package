@@ -48,6 +48,14 @@ section of this file.
   threads (tqdm's monitor, the pool's handler threads) can wait forever on a
   lock held at the fork; a replacement worker (`maxtasksperchild`) hung
   flushing stdout. The pools now always use a "spawn" context.
+- **Disk use of the archive pipeline stacking** (NGC 7789: disk full). The
+  reduced frames are linked into the stack directory; header updates
+  (quality, weights, rejection, pointing hint, WCS) went through the links,
+  and when a header grew astropy rewrote the file, leaving a full copy in
+  place of the link (58 GB of copies). They now update the link target
+  (`fits_headers.update_path`). ASTAP's side files of every solve (`.bak`, a
+  full copy kept by `-update`, plus `.ini`, `.wcs`) are removed (15 GB had
+  piled up); for a frame solved in place only those written by the run.
 - **Frames with `FOCALLEN = 0`** (old SBIG ST-8 frames) stopped the
   alignment with `ZeroDivisionError` (`Image.calculate_field_of_view_etc`).
   A focal length counts only if positive; without one the field of view

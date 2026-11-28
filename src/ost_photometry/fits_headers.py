@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Mapping, MutableMapping
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -203,6 +204,15 @@ def _mjd_obs_from_header(header: fits.Header) -> float | None:
 
 
 ignore_wcs_datfix_warnings()
+
+
+def update_path(path: str | Path) -> Path:
+    """The file to open for an in-place header update: the target of a
+    symbolic link. astropy rewrites a file whose header grows; through a link
+    that leaves a full copy in place of the link (the archive pipeline links
+    the reduced frames into the stack directories).
+    """
+    return Path(path).resolve()
 
 
 def celestial_pixel_scale(header: Mapping[str, object] | fits.Header) -> float | None:

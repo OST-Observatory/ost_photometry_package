@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,7 +18,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 
 from . import checks, style, terminal_output
-from .fits_headers import wcs_from_header
+from .fits_headers import update_path, wcs_from_header
 from .output_layout import work_dir
 
 if TYPE_CHECKING:
@@ -311,6 +312,7 @@ def _apply_wcs_to_fits(
     else:
         wcs_header = solved_wcs.to_header(relax=True)
 
+    target_path = update_path(target_path)
     with fits.open(target_path, mode="update") as hdul:
         if image_shape is None and hdul[0].data is not None:
             ny, nx = hdul[0].data.shape
@@ -570,6 +572,24 @@ def _run_astap_solve(cmd: list[str], timeout: float | None) -> subprocess.Comple
     return result
 
 
+#: Files ASTAP writes next to the image it solves: ``-update`` keeps the
+#: original as ``.bak`` (a full copy), plus ``.ini`` and ``.wcs``.
+ASTAP_SIDE_FILE_SUFFIXES = (".bak", ".ini", ".wcs")
+
+
+def _remove_astap_side_files(path: Path, *, since: float | None = None) -> None:
+    """Delete ASTAP's side files of ``path``; with ``since`` only those
+    written after that time (an image solved in place: never older files of
+    the same name)."""
+    for suffix in ASTAP_SIDE_FILE_SUFFIXES:
+        side = path.with_suffix(suffix)
+        try:
+            if since is None or side.stat().st_mtime >= since - 1.0:
+                side.unlink()
+        except FileNotFoundError:
+            continue
+
+
 def _solve_with_astap(
     source_path: Path,
     working_dir: Path,
@@ -586,6 +606,9 @@ def _solve_with_astap(
     command)``; a temporary copy that did not solve is removed.
     """
     result, cmd = None, []
+    #   in place (raw 16-bit): ASTAP rewrites the file; through a link that
+    #   would leave a copy in place of the link
+    source_path = update_path(source_path)
     for stretch in ASTAP_STRETCHES:
         path, is_temporary = _prepare_astap_fits(source_path, working_dir, stretch)
         if not is_temporary:
@@ -593,7 +616,9 @@ def _solve_with_astap(
                 _strip_wcs_keywords(hdul[0].header)
                 hdul.flush()
         cmd = build_cmd(path)
+        started = time.time()
         result = _run_astap_solve(cmd, timeout)
+        _remove_astap_side_files(path, since=None if is_temporary else started)
         if _astap_solved(result):
             return result, path, is_temporary, cmd
         if not is_temporary:

@@ -13,7 +13,7 @@ from astropy.wcs import WCS
 from ... import terminal_output
 from ... import utilities as base_utilities
 from ...core.pixel_masks import warn_if_mask_too_large
-from ...fits_headers import wcs_from_header
+from ...fits_headers import update_path, wcs_from_header
 from ...wcs import find_wcs_for_image, wcs_maps_distinct_sky_positions
 from ..storage import cast_like
 from .accounting import ApplyResult, apply_ok, apply_skipped, exception_note
@@ -205,7 +205,7 @@ def transfer_wcs(path: str | Path, donor_path: str | Path) -> bool:
     if np.isfinite(donor.wcs.equinox):
         solved.wcs.equinox = donor.wcs.equinox
 
-    with fits.open(path, mode="update") as hdul:
+    with fits.open(update_path(path), mode="update") as hdul:
         header = hdul[0].header
         for key in [k for k in header if k.startswith(("CD1_", "CD2_", "PC1_", "PC2_", "CDELT",
                                                         "CROTA", "CRPIX", "CRVAL", "CTYPE",
