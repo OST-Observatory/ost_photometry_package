@@ -36,6 +36,7 @@ from .darks import (
     add_electronic_ids,
     assign_bias_dark,
     bias_levels,
+    dark_exptime_tolerance,
     night_of,
 )
 from .flats import (
@@ -811,9 +812,12 @@ def missing_calibrations(
 ) -> Table:
     """Bias / dark exposures to take so that the plan becomes complete.
 
-    One row per electronic setup and exposure time: darks for blocked light
-    exposures and for flat masters without matching darks, and a bias
-    series for setups without bias (it allows dark scaling). The camera
+    Per electronic setup (camera, binning, readout mode, gain, offset and
+    temperature) one dark series of the longest exposure that lacks darks
+    (blocked lights, flat masters without matching darks): with a bias the
+    reduction scales it down to every shorter exposure. A bias series is
+    listed for setups without one; it is required when a shorter exposure is
+    covered only by that scaling (not by the exposure tolerance). The camera
     settings are copied from the headers (readout mode as the driver names
     it), so the list can be turned into an acquisition plan (e.g. NINA).
     """
@@ -822,37 +826,55 @@ def missing_calibrations(
         eid = str(row["electronic_id"]) if "electronic_id" in plan.frames.colnames else ""
         if eid and eid not in setups and str(row["frame_type"]) in (LIGHT, FLAT):
             setups[eid] = dict(zip(plan.frames.colnames, row, strict=True))
-    needs: dict[tuple[str, str, float], dict] = {}
 
-    def add(kind: str, eid: str, exptime: float, user: str, reason: str, required: bool) -> None:
-        key = (kind, eid, round(float(exptime), 3))
-        entry = needs.setdefault(key, {"users": [], "reason": reason, "required": required})
-        if user not in entry["users"]:
-            entry["users"].append(user)
-        entry["required"] = entry["required"] or required
+    #   per setup: exposure -> (users, reason); whether it has a bias
+    exposures: dict[str, dict[float, tuple[list[str], str]]] = {}
+    has_bias: dict[str, bool] = {}
+
+    def add(eid: str, exptime: float, user: str, reason: str) -> None:
+        users, _reason = exposures.setdefault(eid, {}).setdefault(round(float(exptime), 3),
+                                                                 ([], reason))
+        if user not in users:
+            users.append(user)
 
     for unit in plan.units:
-        dark_missing = False
+        has_bias[unit.electronic_id] = has_bias.get(unit.electronic_id, False) or bool(unit.bias_id)
         for key, reason in unit.blocked_exptimes.items():
-            add("dark", unit.electronic_id, float(key), unit.unit_id, reason, True)
-            dark_missing = True
-        if dark_missing and not unit.bias_id:
-            add("bias", unit.electronic_id, 0.0, unit.unit_id,
-                "no bias in the window (allows scaling darks of other exposure times)", False)
+            add(unit.electronic_id, float(key), unit.unit_id, reason)
     for mid, spec in plan.masters.items():
         if spec.kind != FLAT or not spec.missing_exptimes:
             continue
+        has_bias[spec.electronic_id] = has_bias.get(spec.electronic_id, False) or bool(spec.bias_id)
         for exptime in spec.missing_exptimes:
-            add("dark", spec.electronic_id, exptime, mid, "darks for the flat exposures", True)
-        if not spec.bias_id:
-            add("bias", spec.electronic_id, 0.0, mid,
-                "no bias in the window (allows scaling darks of other exposure times)", False)
+            add(spec.electronic_id, exptime, mid, "darks for the flat exposures")
+
+    rows: list[tuple] = []
+    for eid, needed in exposures.items():
+        longest = max(needed)
+        users = list(dict.fromkeys(u for users, _r in needed.values() for u in users))
+        shorter = sorted(e for e in needed if e != longest)
+        reason = needed[longest][1]
+        if shorter:
+            reason += (f"; covers {len(shorter)} shorter exposure(s) "
+                       f"({shorter[0]:g}-{shorter[-1]:g} s) by scaling with a bias")
+        rows.append(("dark", eid, longest, n_darks, True, users, reason))
+        if not has_bias.get(eid, False):
+            by_tolerance = all(
+                abs(longest - e) <= dark_exptime_tolerance(
+                    e, plan.settings.dark_exptime_tolerance,
+                    plan.settings.dark_exptime_tolerance_fraction)
+                for e in shorter
+            )
+            rows.append(("bias", eid, 0.0, n_bias, not by_tolerance, users,
+                         "no bias for this setup"
+                         + ("" if by_tolerance else
+                            f" (needed to scale the {longest:g} s darks to the shorter exposures)")))
 
     table = Table(names=MISSING_COLUMNS,
                   dtype=(str, str, str, str, str, float, float, str, float, float, int, bool,
                          str, str, str))
-    for (kind, eid, exptime), entry in sorted(needs.items(), key=lambda kv: (kv[0][1], kv[0][0],
-                                                                             kv[0][2])):
+    for kind, eid, exptime, n_frames, required, users, reason in sorted(
+            rows, key=lambda r: (r[1], r[0], r[2])):
         setup = setups.get(eid, {})
         table.add_row((
             kind, camera_id(setup) if setup else eid.split("|")[0],
@@ -861,8 +883,7 @@ def missing_calibrations(
             _float(setup.get("offset")), str(setup.get("readoutm", "")),
             _float(setup.get("set_temp")) if math.isfinite(_float(setup.get("set_temp")))
             else _float(setup.get("ccd_temp")),
-            exptime, n_bias if kind == "bias" else n_darks, entry["required"],
-            ";".join(entry["users"]), entry["reason"], eid,
+            exptime, n_frames, required, ";".join(users), reason, eid,
         ))
     return table
 

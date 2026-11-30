@@ -542,3 +542,41 @@ def test_processed_master_dark_is_excluded_from_the_plan(dataset, tmp_path):
                for line in plan.report)
     master_id = str(manifest["frame_id"][manifest["file_name"] == "Masterdark_60s.fit"][0])
     assert all(master_id not in m.frame_ids for m in plan.masters.values())
+
+
+def test_missing_list_needs_one_dark_series_per_setup(dataset, tmp_path):
+    """NGC 7380: one dark series per flat exposure (0.225, 0.227, ... s) was
+    listed; the longest series covers the shorter ones by scaling with a bias."""
+    from ost_photometry.reduce.grouping.plan import missing_calibrations
+
+    manifest = manifest_from_directory(dataset)
+    names = [str(n) for n in manifest["file_name"]]
+    ids = [str(f) for f in manifest["frame_id"]]
+    darks = [f for f, n in zip(ids, names, strict=True) if n.startswith(("d", "e"))]
+    plan = build_calibration_plan(manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
+                                  overrides=Overrides(exclude_frames=darks), log=lambda *_: None)
+    missing = missing_calibrations(plan)
+    dark_rows = missing[missing["kind"] == "dark"]
+    #   one series per setup (night 1 and night 2 differ in the offset)
+    assert len(dark_rows) == len(set(dark_rows["electronic_id"]))
+    first = dark_rows[dark_rows["exptime"] == 60.0]
+    assert len(first) >= 1 and any("covers 1 shorter exposure(s) (5-5 s)" in r for r in first["reason"])
+    assert not any(missing["exptime"] == 5.0)
+
+    bias = [f for f, n in zip(ids, names, strict=True) if n.startswith("z")]
+    plan = build_calibration_plan(manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
+                                  overrides=Overrides(exclude_frames=darks + bias),
+                                  log=lambda *_: None)
+    missing = missing_calibrations(plan)
+    bias_rows = missing[missing["kind"] == "bias"]
+    scaled = [r for r in bias_rows if "needed to scale the 60 s darks" in r["reason"]]
+    assert scaled and all(r["required"] for r in scaled)
+
+
+def test_bias_outside_the_window_is_used_with_a_note():
+    frames = _with_types([_calib_row(1, "bias", JD_NIGHT1 + 400, 0.0),
+                          _calib_row(2, "dark", JD_NIGHT1 + 400, 60.0)])
+    consumers = _with_types([_calib_row(10, "light", JD_NIGHT1 + 0.2, 60.0)])
+    (result,) = assign_bias_dark(consumers, frames, window_days=30)
+    assert result.bias is not None and result.darks is not None
+    assert any("bias night" in n and "outside the 30-day window" in n for n in result.notes)

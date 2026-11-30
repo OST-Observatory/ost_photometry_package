@@ -223,8 +223,10 @@ def _choose_bias_dark(
             return float("inf")
         return abs(entry.jd - centre)
 
-    biases = [b for b in sorted(bias_sets, key=distance) if distance(b) <= window_days]
-    result.bias = biases[0] if biases else None
+    all_biases = sorted(bias_sets, key=distance)
+    biases = [b for b in all_biases if distance(b) <= window_days]
+    bias_outside = not biases and bool(all_biases) and math.isfinite(distance(all_biases[0]))
+    result.bias = biases[0] if biases else (all_biases[0] if bias_outside else None)
     all_darks = sorted(dark_sets, key=distance)
     darks = [d for d in all_darks if distance(d) <= window_days]
     bias_ok = result.bias is not None
@@ -260,6 +262,12 @@ def _choose_bias_dark(
             result.notes.append(f"darks from {result.darks.describe()}")
     if result.bias is None:
         result.notes.append("no bias frames (dark scaling impossible)")
+    elif bias_outside:
+        #   like darks: a bias of the setup taken later (missing_calibrations.ecsv)
+        result.notes.append(
+            f"bias {result.bias.describe()} is {distance(result.bias):.0f} days away (outside "
+            f"the {window_days:g}-day window, the nearest of this setup)"
+        )
     elif result.bias.night != night:
         result.notes.append(f"bias from {result.bias.describe()}")
     if result.missing_exptimes:
@@ -293,7 +301,9 @@ def assign_bias_dark(
     (within ``window_days``) whose darks cover all consumer exposure times
     wins; then the nearest covering night outside the window (darks found
     with the archive's dark finder can be older); otherwise the nearest dark
-    night is used and the uncovered exposure times are reported.
+    night is used and the uncovered exposure times are reported. The bias is
+    the nearest within the window, else the nearest of the setup at all
+    (with a note).
 
     ``match_any_temperature``: when the sets of the same temperature leave
     exposure times or the bias uncovered, a set of the same setup is also

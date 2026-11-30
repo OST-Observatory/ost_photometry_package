@@ -48,6 +48,16 @@ section of this file.
   threads (tqdm's monitor, the pool's handler threads) can wait forever on a
   lock held at the fork; a replacement worker (`maxtasksperchild`) hung
   flushing stdout. The pools now always use a "spawn" context.
+- **List of calibration frames still to take** (`missing_calibrations.ecsv`):
+  one dark series per exposure time was listed, e.g. 18 series for flat
+  exposures of 0.225-0.259 s (NGC 7380: 32 series). Now one series per
+  setup, the longest exposure without darks; with a bias the reduction
+  scales it to every shorter one. The bias series is required when that
+  scaling is needed (not covered by the exposure tolerance).
+- **Bias outside the calibration window**: like darks, the nearest bias of
+  the setup is used when none lies within `calibration_window_days` (with a
+  note); a bias taken later for old data (as the list above asks) was
+  ignored before.
 - **Frames processed by other software** (Uranus: Fitswork master darks
   uploaded to the archive as darks; two short ones were even classified as
   lights) stopped the master build with "Multiple bit values detected".
