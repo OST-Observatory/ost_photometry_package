@@ -63,8 +63,9 @@ section of this file.
   lights) stopped the master build with "Multiple bit values detected".
   Floating-point frames in a camera setup whose other frames are integer
   camera raw data are now excluded by the grouping, with a line in the
-  report; the master build leaves them out as well (plans made before).
-  A setup with float frames only is left alone.
+  report; the master build and the light reduction leave them out as well
+  (plans made before; the lights count as skipped). A setup with float
+  frames only is left alone.
 - **Disk use of the archive pipeline stacking** (NGC 7789: disk full). The
   reduced frames are linked into the stack directory; header updates
   (quality, weights, rejection, pointing hint, WCS) went through the links,

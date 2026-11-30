@@ -207,3 +207,37 @@ def test_combine_camera_stacks_noise_weighting(tmp_path):
     assert np.allclose(data, (10 * 1 + 20 / 9) / (1 + 1 / 9))  # inverse-variance mean
     assert header["NCAMERAS"] == 2 and header["N-IMAGES"] == 10
     assert header["EXPTIME"] == pytest.approx(200.0)
+
+
+def test_processed_light_in_an_old_plan_is_skipped(dataset, tmp_path):  # noqa: F811
+    """Uranus: a plan made before the processed-frame check listed two float
+    master darks as lights of a unit ("Multiple bit values detected")."""
+    pytest.importorskip("ccdproc")
+    import numpy as np
+    from astropy.table import Table
+
+    from ost_photometry.reduce.workflow.groups import ReductionSettings, reduce_planned
+
+    manifest = manifest_from_directory(dataset)
+    plan = build_calibration_plan(manifest, work_dir=tmp_path / "work", solver=PlanSolver(),
+                                  log=lambda *_: None)
+    data = load_plan(write_plan(plan, tmp_path / "calibration_plan.yaml"))
+    frames = Table.read(write_frames(plan, tmp_path / "calibration_groups.ecsv"),
+                        format="ascii.ecsv")
+    #   one light of the first night becomes a float frame of other software
+    index = next(i for i, name in enumerate(frames["file_name"]) if str(name).startswith("a"))
+    path = str(frames["local_path"][index])
+    with fits.open(path) as hdul:
+        header, data_array = hdul[0].header.copy(), hdul[0].data.astype(np.float32)
+    for key in ("BZERO", "BSCALE"):
+        header.remove(key, ignore_missing=True)
+    fits.writeto(path, data_array, header, overwrite=True)
+    frames["bitpix"][index] = -32
+
+    settings = ReductionSettings(rm_cosmic_rays=False, gain=1.0, read_noise=5.0, dark_rate=0.1,
+                                 saturation_level=65535.0, n_cores_multiprocessing=2)
+    reports, table = reduce_planned(data, frames, tmp_path / "out", settings, log=lambda *_: None)
+    assert sum(len(r.reduced) for r in reports.values()) == 7
+    status = dict(zip((str(f) for f in table["frame_id"]), table["status"], strict=True))
+    assert "processed frame" in status[str(frames["frame_id"][index])]
+    assert any("processed frame(s) not reduced" in n for r in reports.values() for n in r.notes)

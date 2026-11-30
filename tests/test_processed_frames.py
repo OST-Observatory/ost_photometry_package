@@ -35,7 +35,7 @@ def test_masters_leave_processed_frames_out():
             {"file_name": "dark-0002_600s.fit", "bitpix": 16}]
     kept, dropped = _without_processed_frames(rows)
     assert [r["file_name"] for r in kept] == ["dark-0001_600s.fit", "dark-0002_600s.fit"]
-    assert dropped == ["Masterdark_600s.fit"]
+    assert [r["file_name"] for r in dropped] == ["Masterdark_600s.fit"]
     float_only = [{"file_name": "a.fit", "bitpix": -32}, {"file_name": "b.fit", "bitpix": -32}]
     assert _without_processed_frames(float_only) == (float_only, [])
     assert _without_processed_frames([]) == ([], [])

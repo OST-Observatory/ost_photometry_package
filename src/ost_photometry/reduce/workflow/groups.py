@@ -297,17 +297,21 @@ def _link_into(paths: Sequence[Path], dest: Path) -> None:
         link.symlink_to(path.resolve())
 
 
-def _without_processed_frames(rows: list[Mapping]) -> tuple[list[Mapping], list[str]]:
-    """Rows without the floating-point frames when the others are integer
-    camera raw data (see ``grouping.plan.processed_frames``); a plan made
-    before that check may still list such frames for a master."""
+def _without_processed_frames(rows: list[Mapping]) -> tuple[list[Mapping], list[Mapping]]:
+    """``(kept, dropped)`` rows: the floating-point frames are dropped when
+    the others are integer camera raw data (see
+    ``grouping.plan.processed_frames``); a plan made before that check may
+    still list such frames for a master or a unit."""
     bitpix = [int(float(r.get("bitpix", 0) or 0)) for r in rows]
     if not any(b > 0 for b in bitpix):
         return rows, []
     kept = [r for r, b in zip(rows, bitpix, strict=True) if b >= 0]
-    dropped = [str(r.get("file_name", r.get("frame_id", ""))) for r, b in
-               zip(rows, bitpix, strict=True) if b < 0]
+    dropped = [r for r, b in zip(rows, bitpix, strict=True) if b < 0]
     return kept, dropped
+
+
+def _file_names(rows: Sequence[Mapping]) -> str:
+    return ", ".join(str(r.get("file_name", r.get("frame_id", ""))) for r in rows)
 
 
 def build_masters(
@@ -358,7 +362,7 @@ def build_masters(
         if processed:
             log(f"{style.Bcolors.WARNING}Master {mid}: {len(processed)} processed frame(s) "
                 f"left out (floating point among integer raw frames, e.g. masters made by "
-                f"other software): {', '.join(processed)}{style.Bcolors.ENDC}")
+                f"other software): {_file_names(processed)}{style.Bcolors.ENDC}")
         if not rows:
             log(f"Master {mid}: no frames available, skipped.")
             continue
@@ -459,6 +463,13 @@ def reduce_unit(
     if blocked:
         report.notes.append(f"{len(blocked)} light(s) not reduced: incomplete calibration "
                             "(see the plan; overrides.force_units releases the unit)")
+    rows, processed = _without_processed_frames(rows)
+    if processed:
+        report.skipped.extend((str(r["frame_id"]), "processed frame (floating point among "
+                               "integer raw frames)") for r in processed)
+        report.notes.append(f"{len(processed)} processed frame(s) not reduced (floating point "
+                            f"among integer raw frames, e.g. masters made by other software; "
+                            f"2_classify_and_group.py excludes them): {_file_names(processed)}")
     if not rows:
         report.notes.append("no light frames to reduce")
         return report
