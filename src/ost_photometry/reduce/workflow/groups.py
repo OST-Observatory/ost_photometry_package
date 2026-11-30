@@ -297,6 +297,19 @@ def _link_into(paths: Sequence[Path], dest: Path) -> None:
         link.symlink_to(path.resolve())
 
 
+def _without_processed_frames(rows: list[Mapping]) -> tuple[list[Mapping], list[str]]:
+    """Rows without the floating-point frames when the others are integer
+    camera raw data (see ``grouping.plan.processed_frames``); a plan made
+    before that check may still list such frames for a master."""
+    bitpix = [int(float(r.get("bitpix", 0) or 0)) for r in rows]
+    if not any(b > 0 for b in bitpix):
+        return rows, []
+    kept = [r for r, b in zip(rows, bitpix, strict=True) if b >= 0]
+    dropped = [str(r.get("file_name", r.get("frame_id", ""))) for r, b in
+               zip(rows, bitpix, strict=True) if b < 0]
+    return kept, dropped
+
+
 def build_masters(
     plan: Mapping,
     frames: Table,
@@ -341,6 +354,11 @@ def build_masters(
             continue
         mdir.mkdir(parents=True, exist_ok=True)
         rows = [lookup[f] for f in spec.get("frame_ids", []) if f in lookup]
+        rows, processed = _without_processed_frames(rows)
+        if processed:
+            log(f"{style.Bcolors.WARNING}Master {mid}: {len(processed)} processed frame(s) "
+                f"left out (floating point among integer raw frames, e.g. masters made by "
+                f"other software): {', '.join(processed)}{style.Bcolors.ENDC}")
         if not rows:
             log(f"Master {mid}: no frames available, skipped.")
             continue

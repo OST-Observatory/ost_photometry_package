@@ -48,6 +48,13 @@ section of this file.
   threads (tqdm's monitor, the pool's handler threads) can wait forever on a
   lock held at the fork; a replacement worker (`maxtasksperchild`) hung
   flushing stdout. The pools now always use a "spawn" context.
+- **Frames processed by other software** (Uranus: Fitswork master darks
+  uploaded to the archive as darks; two short ones were even classified as
+  lights) stopped the master build with "Multiple bit values detected".
+  Floating-point frames in a camera setup whose other frames are integer
+  camera raw data are now excluded by the grouping, with a line in the
+  report; the master build leaves them out as well (plans made before).
+  A setup with float frames only is left alone.
 - **Disk use of the archive pipeline stacking** (NGC 7789: disk full). The
   reduced frames are linked into the stack directory; header updates
   (quality, weights, rejection, pointing hint, WCS) went through the links,

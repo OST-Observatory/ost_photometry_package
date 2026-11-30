@@ -57,7 +57,14 @@ from .orientation import (
     solve_orientations,
 )
 from .sessions import UNKNOWN_SESSION, Session, segment_sessions, sessions_table
-from .setup_keys import binning, camera_id, filter_name, sensor_temperature, telescope_id
+from .setup_keys import (
+    binning,
+    camera_id,
+    electronic_key,
+    filter_name,
+    sensor_temperature,
+    telescope_id,
+)
 from .targets import UNKNOWN_TARGET, assign_targets, target_summary
 
 PLAN_VERSION = 1
@@ -65,6 +72,25 @@ PLAN_VERSION = 1
 
 #: Values of ``PlanSettings.unknown_temperature_policy``.
 UNKNOWN_TEMPERATURE_POLICIES = ("match_any", "exclude_lights")
+
+
+def processed_frames(frames: Table) -> np.ndarray:
+    """Frames already processed by other software: floating point
+    (``BITPIX`` < 0) in a camera setup whose other frames are integer, as
+    camera raw data are (masters, stacks or calibrated frames uploaded to the
+    archive as darks / lights). A setup with float frames only is left alone
+    (software that stores raw data as float)."""
+    if "bitpix" not in frames.colnames or len(frames) == 0:
+        return np.zeros(len(frames), dtype=bool)
+    bitpix = np.asarray(frames["bitpix"], dtype=int)
+    rows = [dict(zip(frames.colnames, r, strict=True)) for r in frames]
+    keys = np.array([electronic_key(r) for r in rows])
+    out = np.zeros(len(frames), dtype=bool)
+    for key in set(keys.tolist()):
+        idx = np.flatnonzero(keys == key)
+        if np.any(bitpix[idx] > 0):
+            out[idx] = bitpix[idx] < 0
+    return out
 
 
 @dataclass
@@ -273,6 +299,15 @@ def build_calibration_plan(
     frames["frame_type"] = np.array(types, dtype=str)
     frames["type_note"] = np.array(notes, dtype=str)
     frames["excluded"] = np.array([str(f) in excluded for f in frames["frame_id"]], dtype=bool)
+    processed = processed_frames(frames)
+    if processed.any():
+        frames["excluded"] = np.asarray(frames["excluded"]) | processed
+        names = [str(n) for n in frames["file_name"][processed]]
+        report.append(
+            f"{len(names)} processed frame(s) excluded (floating point among the integer raw "
+            f"frames of their camera setup, e.g. masters made by other software): "
+            + ", ".join(names[:10]) + (" ..." if len(names) > 10 else "")
+        )
 
     # 2. Electronic setups and nights
     frames = add_electronic_ids(frames, temp_tolerance=settings.temp_tolerance)

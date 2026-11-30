@@ -527,3 +527,18 @@ def test_unknown_temperature_policy_in_the_plan(dataset, tmp_path):
         build_calibration_plan(manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
                                settings=PlanSettings(unknown_temperature_policy="ignore"),
                                log=lambda *_: None)
+
+
+def test_processed_master_dark_is_excluded_from_the_plan(dataset, tmp_path):
+    """A float master dark from other software next to the 16-bit raw darks."""
+    header = fits.Header({"IMAGETYP": "Dark Frame", "EXPTIME": 60.0,
+                          "DATE-OBS": _date(JD_NIGHT1 + 0.715), **_camera_cards()})
+    fits.writeto(dataset / "2022-03-08" / "darks" / "Masterdark_60s.fit",
+                 np.full((100, 100), 1000.0, dtype=np.float32), header)
+    manifest = manifest_from_directory(dataset)
+    plan = build_calibration_plan(manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
+                                  log=lambda *_: None)
+    assert any("1 processed frame(s) excluded" in line and "Masterdark_60s.fit" in line
+               for line in plan.report)
+    master_id = str(manifest["frame_id"][manifest["file_name"] == "Masterdark_60s.fit"][0])
+    assert all(master_id not in m.frame_ids for m in plan.masters.values())
