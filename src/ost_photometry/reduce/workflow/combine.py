@@ -14,7 +14,7 @@ import math
 import shutil
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import astropy.units as u
@@ -54,6 +54,12 @@ from ..quality import (
     write_quality_to_headers,
     write_weights_to_headers,
 )
+from ..registration.moving_object import (
+    MOVING_OBJECT_KEY,
+    MOVING_REFERENCE_KEY,
+    align_on_moving_object,
+    major_body,
+)
 from ..storage import cast_like
 from ..weighted_combine import weighted_average_combine
 from .stack import stack_filter_images, stack_meta_for_filter
@@ -81,6 +87,66 @@ class StackSettings:
     stack_below_min_frames: bool = False
     n_cores_multiprocessing: int | None = None
     dtype: str | None = None
+    #: Moving objects: target name -> ephemeris name (minor planet number or
+    #: name, comet designation; empty = the target name). Planets and the
+    #: Moon are recognised by the target name without an entry. Such a target
+    #: gets a second stack on the object in ``<target>/on_object/``.
+    moving_objects: Mapping[str, str] = field(default_factory=dict)
+
+
+def moving_object_for(name: str, settings: StackSettings) -> str | None:
+    """Ephemeris name of a target to stack on, or ``None`` (not moving)."""
+    wanted = {normalize_name(k): (v or k) for k, v in dict(settings.moving_objects or {}).items()}
+    if normalize_name(name) in wanted:
+        return str(wanted[normalize_name(name)])
+    return name if major_body(name) else None
+
+
+def stack_on_moving_object(
+    quality_table: Table,
+    aligned_dir: str | Path,
+    stack_dir: str | Path,
+    *,
+    name: str,
+    target_id: str,
+    settings: StackSettings,
+    log: Callable[[str], None] = print,
+) -> list[dict[str, object]]:
+    """Second stack of a moving target: the frames aligned on the stars,
+    shifted onto the object (:mod:`~ost_photometry.reduce.registration.moving_object`),
+    stacked per camera and filter in ``<stack_dir>/on_object/``. Empty (with
+    a warning) without an ephemeris; the star stack is not touched."""
+    ephemeris_name = moving_object_for(name, settings)
+    if ephemeris_name is None:
+        return []
+    files = [str(f) for f in quality_table["file"]]
+    usable = (~np.asarray(quality_table["rejected"], dtype=bool)
+              & np.asarray(quality_table["aligned"], dtype=bool))
+    object_dir = Path(stack_dir) / "on_object"
+    moved_dir = object_dir / "aligned_lights"
+    written = set(align_on_moving_object(
+        aligned_dir, [f for f, ok in zip(files, usable, strict=True) if ok], moved_dir,
+        ephemeris_name,
+    ))
+    if not written:
+        return []
+    table = quality_table.copy()
+    table["aligned"] = np.array([f in written for f in files], dtype=bool)
+    rows = stack_aligned_frames(table, moved_dir, object_dir, name=name, target_id=target_id,
+                                settings=settings, log=log)
+    reference_jd = fits.getheader(moved_dir / next(iter(written))).get(MOVING_REFERENCE_KEY)
+    for row in rows:
+        with fits.open(row["path"], mode="update") as hdul:
+            header = hdul[0].header
+            header[MOVING_OBJECT_KEY] = (ephemeris_name[:68], "Stacked on this moving object")
+            if reference_jd is not None:
+                header[MOVING_REFERENCE_KEY] = (reference_jd, "JD of the object position")
+            hdul.flush()
+        row["target_name"] = f"{name} (on {ephemeris_name})"
+    if not settings.keep_aligned_lights:
+        shutil.rmtree(moved_dir, ignore_errors=True)
+    log(f"Target {name}: {len(rows)} stack(s) on {ephemeris_name} written to {object_dir}")
+    return rows
 
 
 def _selected_targets(plan: Mapping, wanted: Sequence[str] | None) -> list[tuple[str, dict]]:
@@ -372,6 +438,8 @@ def stack_target(
     aligned_dir = target_dir / "aligned_lights"
     summary = stack_aligned_frames(quality_table, aligned_dir, target_dir, name=name,
                                    target_id=target_id, settings=settings, log=log)
+    summary += stack_on_moving_object(quality_table, aligned_dir, target_dir, name=name,
+                                      target_id=target_id, settings=settings, log=log)
     if not settings.keep_aligned_lights:
         shutil.rmtree(aligned_dir, ignore_errors=True)
     elif not settings.keep_reduced_lights:
@@ -470,6 +538,8 @@ def restack_target(
         f"({selection.describe()}; weighting {settings.stack_weighting})")
     rows = stack_aligned_frames(table, aligned_dir, new_dir, name=name, target_id=target_id,
                                 settings=settings, log=log)
+    rows += stack_on_moving_object(table, aligned_dir, new_dir, name=name, target_id=target_id,
+                                   settings=settings, log=log)
     log(f"Target {name}: {len(rows)} stack(s) written to {new_dir}")
     return rows
 

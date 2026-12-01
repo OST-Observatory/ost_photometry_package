@@ -211,10 +211,34 @@ target is stacked (`keep_reduced_lights=False`), so each frame is stored once;
 `reduction_report.ecsv` then lists paths that no longer exist. A new stacking
 run needs a new reduction (`3_reduce_and_stack.py` always does both).
 
+## Moving objects
+
+A target that is a planet or the Moon (by its name), or one listed in
+`StackSettings.moving_objects` (target name -> number / name / designation
+for JPL Horizons), gets a second stack in `stacks/<target>/on_object/`
+(`reduce.registration.moving_object`). Every frame aligned on the stars is
+shifted by the object's motion between its mid-exposure and the mean
+mid-exposure of all frames, one reference time for all filters: the object
+lies on the same pixel in every filter stack, colour images have no colour
+fringe. The object and its moons are sharp, the stars trail.
+
+- Positions as seen from the site (`SITELAT` / `SITELONG`, else the OST):
+  planets and the Moon from astropy (no network), minor planets and comets
+  from JPL Horizons (periodic comets: the closest apparition). Only the
+  motion relative to the stars counts; for Uranus astropy and Horizons
+  agree to 0.03" over two hours.
+- No ephemeris (no network, Horizons down, unknown name): a warning, no
+  object stack; the star stack is always written.
+- The shift is a second, bicubic interpolation after the alignment on the
+  stars (uncertainty linear, mask nearest); it works for every
+  `shift_method`.
+- Uranus, 2021-11-09: 6.2"/h, 13" (29 px at 0.45"/px) over the 2.1 h run;
+  the filter mid-times differ by up to 13 min (2-3 px).
+
 ## Limits
 
 - Spectroscopy frames are excluded (archive classification, or spectral
   structure along one axis in the image statistics).
-- Moving objects: `target_grouping="archive_object"`; tracking the object
-  in the stack is not implemented.
+- Moving objects: `target_grouping="archive_object"` keeps one target
+  despite the motion; see "Moving objects" for the stack on the object.
 - Mount sessions are not written back to the archive (planned extension).

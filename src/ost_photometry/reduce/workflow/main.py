@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from astropy.io import fits
 
 from ... import calibration_parameters, checks, style, terminal_output
 from ... import utilities as base_utilities
@@ -41,6 +42,49 @@ from .science import check_cosmic_ray_mode, reduce_light
 from .stack import stack_image
 
 
+def _stack_on_moving_object(output_path: Path, image_types: list[str], cfg,
+                            quality_table) -> None:
+    """Second stack on ``cfg.moving_object`` in ``<output>/on_object/``
+    (before the star stack, which may delete ``aligned_lights``)."""
+    from ..registration.moving_object import (
+        MOVING_OBJECT_KEY,
+        MOVING_REFERENCE_KEY,
+        align_on_moving_object,
+    )
+
+    aligned = output_path / "aligned_lights"
+    files = sorted(p.name for p in aligned.iterdir()
+                   if p.suffix.lower() in (".fit", ".fits", ".fts"))
+    object_dir = output_path / "on_object"
+    written = align_on_moving_object(aligned, files, object_dir / "aligned_lights",
+                                     cfg.moving_object, indent=1)
+    if not written:
+        return
+    reference_jd = fits.getheader(object_dir / "aligned_lights" / written[0]).get(
+        MOVING_REFERENCE_KEY)
+    stack_image(
+        object_dir / "aligned_lights",
+        object_dir,
+        image_types,
+        stacking_method=cfg.stack_method,
+        dtype=cfg.dtype,
+        debug=cfg.debug,
+        n_cores_multiprocessing=cfg.n_cores_multiprocessing,
+        stack_weighting=cfg.stack_weighting,
+        quality_table=quality_table,
+        keep_input_frames=cfg.keep_aligned_lights,
+    )
+    for path in object_dir.glob("combined_filter_*.fit"):
+        with fits.open(path, mode="update") as hdul:
+            hdul[0].header[MOVING_OBJECT_KEY] = (str(cfg.moving_object)[:68],
+                                                 "Stacked on this moving object")
+            if reference_jd is not None:
+                hdul[0].header[MOVING_REFERENCE_KEY] = (reference_jd, "JD of the object position")
+            hdul.flush()
+    terminal_output.print_to_terminal(
+        f"Stack on {cfg.moving_object} written to {object_dir}", indent=1, style_name="OKGREEN")
+
+
 def reduce_main(
     image_path: str,
     output_dir: str,
@@ -69,6 +113,7 @@ def reduce_main(
     reference_image_selection: str = "best_fwhm",
     stack_weighting: str = "none",
     keep_aligned_lights: bool = False,
+    moving_object: str | None = None,
     shift_all: bool = False,
     exposure_time_tolerance: float = 0.5,
     stack_method: str = "average",
@@ -264,6 +309,13 @@ def reduce_main(
         with a different selection or to export the registered frames.
         Default is ``False``.
 
+    moving_object
+        A planet, the Moon, a minor planet (number or name) or a comet
+        (designation): besides the stack on the stars, a second stack on the
+        object in ``<output>/on_object/`` (stars trail). Positions from
+        astropy (planets, Moon) or JPL Horizons (network); without an
+        ephemeris only a warning. Default is ``None``.
+
     shift_all
         If False shifts between images are only calculated for images of
         the same filter. If True shifts between all images are
@@ -430,6 +482,7 @@ def reduce_main(
         reference_image_selection=reference_image_selection,
         stack_weighting=stack_weighting,
         keep_aligned_lights=keep_aligned_lights,
+        moving_object=moving_object,
         shift_all=shift_all,
         exposure_time_tolerance=exposure_time_tolerance,
         stack_method=stack_method,
@@ -1179,6 +1232,8 @@ def _run_reduction(cfg: ReduceConfig) -> None:
             "Combine the images of the individual filter...",
             indent=1,
         )
+        if cfg.moving_object:
+            _stack_on_moving_object(output_path, image_type_dir["light"], cfg, quality_table)
         stack_image(
             output_path / "aligned_lights",
             output_path,

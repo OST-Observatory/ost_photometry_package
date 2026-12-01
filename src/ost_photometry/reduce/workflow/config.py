@@ -52,6 +52,9 @@ class ReduceConfig:
     stack_weighting: str = "none"
     # Keep ``aligned_lights/`` after stacking (re-stacking, export).
     keep_aligned_lights: bool = False
+    # Moving object (planet, Moon, minor planet, comet) for a second stack on
+    # it in ``<output>/on_object/``; ``None``: stars only.
+    moving_object: str | None = None
     shift_all: bool = False
     exposure_time_tolerance: float = 0.5
     stack_method: str = "average"

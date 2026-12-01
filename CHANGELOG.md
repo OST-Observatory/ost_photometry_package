@@ -13,6 +13,18 @@ section of this file.
 
 ### Added
 
+- **Stacks on moving objects** (planets, Moon, minor planets, comets;
+  `reduce.registration.moving_object`): besides the stack on the stars a
+  second stack on the object, `stacks/<target>/on_object/` in the archive
+  pipeline (`StackSettings.moving_objects`; planets and the Moon by the
+  target name), `<output>/on_object/` with `reduce_main(moving_object=...)`.
+  The frames aligned on the stars are shifted by the object's motion to one
+  reference time for all filters (no colour fringe). Positions from astropy
+  (planets, Moon, no network) or JPL Horizons (minor planets, comets; the
+  table is read by hand, astroquery shifted the columns of periodic
+  comets). Without an ephemeris a warning, never a crash; the star stack is
+  always written.
+
 - **`unknown_temperature_policy`** (`PlanSettings`, archive pipeline
   `2_classify_and_group.py`) for frames without a sensor temperature (no
   `CCD-TEMP` / `SET-TEMP`, e.g. SBIG STF-8300). `"match_any"` (default):
