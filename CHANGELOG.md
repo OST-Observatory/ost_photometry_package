@@ -19,11 +19,24 @@ section of this file.
   pipeline (`StackSettings.moving_objects`; planets and the Moon by the
   target name), `<output>/on_object/` with `reduce_main(moving_object=...)`.
   The frames aligned on the stars are shifted by the object's motion to one
-  reference time for all filters (no colour fringe). Positions from astropy
-  (planets, Moon, no network) or JPL Horizons (minor planets, comets; the
-  table is read by hand, astroquery shifted the columns of periodic
-  comets). Without an ephemeris a warning, never a crash; the star stack is
-  always written.
+  reference time for all filters (no colour fringe). Astrometric positions
+  from JPL Horizons (the table is read by hand, astroquery shifted the
+  columns of periodic comets); planets and the Moon fall back to astropy
+  offline (corrected for the 20" of annual aberration in its GCRS
+  positions, a few arcsec off). Without an ephemeris a warning, never a
+  crash; the star stack is always written. The object stacks carry the
+  object's track (`MOVPX`/`MOVPY` at the reference time, `MOVX1`…`MOVY2`
+  at the first / last frame).
+
+- **Composite of a moving object** (`moving_object.composite_stack`): the
+  object and its moons from the object stack, stars and sky from the star
+  stack, in `stacks/<target>/composite/` (`StackSettings.moving_object_composite`)
+  or `<output>/composite/` (`reduce_main(moving_object_composite=...)`),
+  both on by default. Co-moving sources are those sharper in the object
+  stack than in the star stack (plus the target, searched around the
+  ephemeris position); they are taken with their trail in the star stack
+  and a margin of one FWHM, the seam feathered and the sky matched. Uranus
+  2021-11-09: planet and four moons sharp, stars sharp.
 
 - **`unknown_temperature_policy`** (`PlanSettings`, archive pipeline
   `2_classify_and_group.py`) for frames without a sensor temperature (no

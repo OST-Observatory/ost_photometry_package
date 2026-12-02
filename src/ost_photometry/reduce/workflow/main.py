@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
+from astropy.wcs import WCS
 
 from ... import calibration_parameters, checks, style, terminal_output
 from ... import utilities as base_utilities
@@ -42,28 +43,55 @@ from .science import check_cosmic_ray_mode, reduce_light
 from .stack import stack_image
 
 
+def _aligned_grid_wcs(aligned: Path, files: list[str], cfg) -> WCS | None:
+    """WCS of the common grid of the aligned frames: from a frame that has
+    one, else plate-solved on the first frame (written into it)."""
+    from ...fits_headers import wcs_from_header
+    from ...image import Image
+    from ..wcs_reduce import determine_wcs_core
+
+    for name in files:
+        grid = wcs_from_header(fits.getheader(aligned / name)).celestial
+        if grid.has_celestial:
+            return grid
+    if not files:
+        return None
+    header = fits.getheader(aligned / files[0])
+    image = Image(0, str(header.get("FILTER", "")), aligned / files[0], aligned)
+    method = cfg.wcs_method if cfg.wcs_method in ("astap", "astrometry") else "astap"
+    terminal_output.print_to_terminal(
+        f"The aligned frames carry no WCS: plate-solving {files[0]} ({method}) ...", indent=1)
+    grid = determine_wcs_core(image, wcs_method=method, indent=2)
+    return None if grid is None else grid.celestial
+
+
 def _stack_on_moving_object(output_path: Path, image_types: list[str], cfg,
                             quality_table) -> None:
     """Second stack on ``cfg.moving_object`` in ``<output>/on_object/``
     (before the star stack, which may delete ``aligned_lights``)."""
     from ..registration.moving_object import (
-        MOVING_OBJECT_KEY,
-        MOVING_REFERENCE_KEY,
         align_on_moving_object,
+        mark_object_stack,
+        object_track,
     )
 
+    if not cfg.shift_all:
+        terminal_output.print_to_terminal(
+            f"No stack on {cfg.moving_object}: it needs all frames on one grid "
+            "(shift_all=True).", indent=1, style_name="WARNING")
+        return
     aligned = output_path / "aligned_lights"
     files = sorted(p.name for p in aligned.iterdir()
                    if p.suffix.lower() in (".fit", ".fits", ".fts"))
     object_dir = output_path / "on_object"
-    written = align_on_moving_object(aligned, files, object_dir / "aligned_lights",
-                                     cfg.moving_object, indent=1)
+    moved_dir = object_dir / "aligned_lights"
+    written = align_on_moving_object(aligned, files, moved_dir, cfg.moving_object,
+                                     grid=_aligned_grid_wcs(aligned, files, cfg), indent=1)
     if not written:
         return
-    reference_jd = fits.getheader(object_dir / "aligned_lights" / written[0]).get(
-        MOVING_REFERENCE_KEY)
+    track = object_track([moved_dir / f for f in written])
     stack_image(
-        object_dir / "aligned_lights",
+        moved_dir,
         object_dir,
         image_types,
         stacking_method=cfg.stack_method,
@@ -75,14 +103,29 @@ def _stack_on_moving_object(output_path: Path, image_types: list[str], cfg,
         keep_input_frames=cfg.keep_aligned_lights,
     )
     for path in object_dir.glob("combined_filter_*.fit"):
-        with fits.open(path, mode="update") as hdul:
-            hdul[0].header[MOVING_OBJECT_KEY] = (str(cfg.moving_object)[:68],
-                                                 "Stacked on this moving object")
-            if reference_jd is not None:
-                hdul[0].header[MOVING_REFERENCE_KEY] = (reference_jd, "JD of the object position")
-            hdul.flush()
+        mark_object_stack(path, str(cfg.moving_object), track)
     terminal_output.print_to_terminal(
         f"Stack on {cfg.moving_object} written to {object_dir}", indent=1, style_name="OKGREEN")
+
+
+def _composite_moving_object(output_path: Path, cfg) -> None:
+    """Composites of the star stacks and the stacks on ``cfg.moving_object``
+    in ``<output>/composite/`` (before the stacks are trimmed)."""
+    from ..registration.moving_object import composite_stack
+
+    object_dir = output_path / "on_object"
+    written = []
+    for object_path in sorted(object_dir.glob("combined_filter_*.fit")):
+        star_path = output_path / object_path.name
+        if star_path.is_file():
+            out = composite_stack(star_path, object_path,
+                                  output_path / "composite" / object_path.name, indent=1)
+            if out is not None:
+                written.append(out)
+    if written:
+        terminal_output.print_to_terminal(
+            f"{len(written)} composite(s) of {cfg.moving_object} and the stars written to "
+            f"{output_path / 'composite'}", indent=1, style_name="OKGREEN")
 
 
 def reduce_main(
@@ -114,6 +157,7 @@ def reduce_main(
     stack_weighting: str = "none",
     keep_aligned_lights: bool = False,
     moving_object: str | None = None,
+    moving_object_composite: bool = True,
     shift_all: bool = False,
     exposure_time_tolerance: float = 0.5,
     stack_method: str = "average",
@@ -314,7 +358,13 @@ def reduce_main(
         (designation): besides the stack on the stars, a second stack on the
         object in ``<output>/on_object/`` (stars trail). Positions from
         astropy (planets, Moon) or JPL Horizons (network); without an
-        ephemeris only a warning. Default is ``None``.
+        ephemeris only a warning. Needs ``shift_all=True``. Default is
+        ``None``.
+
+    moving_object_composite
+        With ``moving_object``: also a composite per filter in
+        ``<output>/composite/``, the object (and its moons) from the object
+        stack, stars and sky from the star stack. Default is ``True``.
 
     shift_all
         If False shifts between images are only calculated for images of
@@ -483,6 +533,7 @@ def reduce_main(
         stack_weighting=stack_weighting,
         keep_aligned_lights=keep_aligned_lights,
         moving_object=moving_object,
+        moving_object_composite=moving_object_composite,
         shift_all=shift_all,
         exposure_time_tolerance=exposure_time_tolerance,
         stack_method=stack_method,
@@ -1261,6 +1312,10 @@ def _run_reduction(cfg: ReduceConfig) -> None:
                 only_combined_images=True,
                 image_type=image_type_dir["light"],
             )
+
+        if cfg.moving_object and cfg.moving_object_composite:
+            #   object and star stacks share the grid (shift_all=True)
+            _composite_moving_object(output_path, cfg)
 
         if not cfg.shift_all:
             ###

@@ -55,10 +55,11 @@ from ..quality import (
     write_weights_to_headers,
 )
 from ..registration.moving_object import (
-    MOVING_OBJECT_KEY,
-    MOVING_REFERENCE_KEY,
     align_on_moving_object,
+    composite_stack,
     major_body,
+    mark_object_stack,
+    object_track,
 )
 from ..storage import cast_like
 from ..weighted_combine import weighted_average_combine
@@ -92,6 +93,10 @@ class StackSettings:
     #: Moon are recognised by the target name without an entry. Such a target
     #: gets a second stack on the object in ``<target>/on_object/``.
     moving_objects: Mapping[str, str] = field(default_factory=dict)
+    #: Also a composite per object stack in ``<target>/composite/``: the
+    #: object (and its moons) from the object stack, stars and sky from the
+    #: star stack.
+    moving_object_composite: bool = True
 
 
 def moving_object_for(name: str, settings: StackSettings) -> str | None:
@@ -114,8 +119,10 @@ def stack_on_moving_object(
 ) -> list[dict[str, object]]:
     """Second stack of a moving target: the frames aligned on the stars,
     shifted onto the object (:mod:`~ost_photometry.reduce.registration.moving_object`),
-    stacked per camera and filter in ``<stack_dir>/on_object/``. Empty (with
-    a warning) without an ephemeris; the star stack is not touched."""
+    stacked per camera and filter in ``<stack_dir>/on_object/``. With
+    ``settings.moving_object_composite`` also composites with the star stacks
+    already in ``stack_dir`` (``<stack_dir>/composite/``). Empty (with a
+    warning) without an ephemeris; the star stack is not touched."""
     ephemeris_name = moving_object_for(name, settings)
     if ephemeris_name is None:
         return []
@@ -134,19 +141,29 @@ def stack_on_moving_object(
     table["aligned"] = np.array([f in written for f in files], dtype=bool)
     rows = stack_aligned_frames(table, moved_dir, object_dir, name=name, target_id=target_id,
                                 settings=settings, log=log)
-    reference_jd = fits.getheader(moved_dir / next(iter(written))).get(MOVING_REFERENCE_KEY)
+    track = object_track([moved_dir / f for f in sorted(written)])
     for row in rows:
-        with fits.open(row["path"], mode="update") as hdul:
-            header = hdul[0].header
-            header[MOVING_OBJECT_KEY] = (ephemeris_name[:68], "Stacked on this moving object")
-            if reference_jd is not None:
-                header[MOVING_REFERENCE_KEY] = (reference_jd, "JD of the object position")
-            hdul.flush()
+        mark_object_stack(row["path"], ephemeris_name, track)
         row["target_name"] = f"{name} (on {ephemeris_name})"
+    log(f"Target {name}: {len(rows)} stack(s) on {ephemeris_name} written to {object_dir}")
+    composites = []
+    if settings.moving_object_composite:
+        for row in rows:
+            relative = Path(row["path"]).relative_to(object_dir)
+            star_path = Path(stack_dir) / relative
+            if not star_path.is_file():
+                continue
+            out = composite_stack(star_path, row["path"], Path(stack_dir) / "composite" / relative,
+                                  indent=1)
+            if out is not None:
+                composites.append({**row, "path": str(out),
+                                   "target_name": f"{name} (composite on {ephemeris_name})"})
+        if composites:
+            log(f"Target {name}: {len(composites)} composite(s) written to "
+                f"{Path(stack_dir) / 'composite'}")
     if not settings.keep_aligned_lights:
         shutil.rmtree(moved_dir, ignore_errors=True)
-    log(f"Target {name}: {len(rows)} stack(s) on {ephemeris_name} written to {object_dir}")
-    return rows
+    return rows + composites
 
 
 def _selected_targets(plan: Mapping, wanted: Sequence[str] | None) -> list[tuple[str, dict]]:

@@ -222,11 +222,14 @@ mid-exposure of all frames, one reference time for all filters: the object
 lies on the same pixel in every filter stack, colour images have no colour
 fringe. The object and its moons are sharp, the stars trail.
 
-- Positions as seen from the site (`SITELAT` / `SITELONG`, else the OST):
-  planets and the Moon from astropy (no network), minor planets and comets
-  from JPL Horizons (periodic comets: the closest apparition). Only the
-  motion relative to the stars counts; for Uranus astropy and Horizons
-  agree to 0.03" over two hours.
+- Astrometric positions (as the star catalogues behind the WCS) seen from
+  the site (`SITELAT` / `SITELONG`, else the OST), from JPL Horizons
+  (planets by their centre, e.g. 799; periodic comets: the closest
+  apparition). Offline, planets and the Moon come from astropy's built-in
+  ephemeris (GCRS minus the 20" of annual aberration); that is a few
+  arcsec off (Uranus 2021: 4.8", 11 px), which does not matter for the
+  stack (only the motion counts; the rates agree to 0.03" over two hours)
+  and the composite searches the object around it.
 - No ephemeris (no network, Horizons down, unknown name): a warning, no
   object stack; the star stack is always written.
 - The shift is a second, bicubic interpolation after the alignment on the
@@ -234,6 +237,36 @@ fringe. The object and its moons are sharp, the stars trail.
   `shift_method`.
 - Uranus, 2021-11-09: 6.2"/h, 13" (29 px at 0.45"/px) over the 2.1 h run;
   the filter mid-times differ by up to 13 min (2-3 px).
+- The object stacks carry the track on the star grid (FITS pixels):
+  `MOVPX`/`MOVPY` at `MOVREFJD`, `MOVX1`/`MOVY1` and `MOVX2`/`MOVY2` at the
+  first and last frame.
+
+### Composite
+
+With `StackSettings.moving_object_composite` (default `True`)
+`stacks/<target>/composite/` holds, per object stack, the object from the
+object stack and everything else from the star stack
+(`moving_object.composite_stack`; `reduce_main` writes `<output>/composite/`):
+
+1. Sources of the object stack (smoothed by the FWHM, 3 sigma) that are
+   sharper there than in the star stack (peak ratio > 1.3, peak > 5 sigma)
+   move with the object: its moons. Stars trail in the object stack and
+   fail this test. The target is always taken: the brightest source within
+   max(4 FWHM, 15 px) of the ephemeris position.
+2. Each such source is dilated along the track (its trail in the star
+   stack) and by one FWHM; there the object stack is used.
+3. The seam is feathered (Gaussian, one FWHM) and the sky of the object
+   stack matched to the star stack in a ring around it (median, sources
+   excluded).
+4. Uncertainty: weighted like the data; mask: from the stack that weighs
+   more.
+
+Header: `COMPOSIT`, `COMPOBJ`, `COMPNSRC` (sources taken), `COMPAREA`
+(pixels), `COMPOFF` (sky offset), plus the track. Stacks made before the
+track keywords existed give a warning and no composite: stack again
+(`4_restack.py`). Stars inside the region (near the object or on its
+trail) come from the object stack and are trailed there. Use the
+directory as `stacks_dir` of the colour composite.
 
 ## Limits
 

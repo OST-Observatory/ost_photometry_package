@@ -55,6 +55,9 @@ class ReduceConfig:
     # Moving object (planet, Moon, minor planet, comet) for a second stack on
     # it in ``<output>/on_object/``; ``None``: stars only.
     moving_object: str | None = None
+    # With ``moving_object``: composites (object from the object stack, stars
+    # from the star stack) in ``<output>/composite/``.
+    moving_object_composite: bool = True
     shift_all: bool = False
     exposure_time_tolerance: float = 0.5
     stack_method: str = "average"

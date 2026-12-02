@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import astropy.units as u
 import numpy as np
 import pytest
@@ -79,6 +81,11 @@ def test_frames_are_shifted_onto_the_object(tmp_path, monkeypatch):
     assert all(abs(x - 64) <= 1 and y == 60 for x, y in peaks)
     dx = [fits.getheader(tmp_path / "moved" / n)["MOVDX"] for n in names]
     assert dx == pytest.approx([4.0, 0.0, -4.0], abs=0.05)
+    #   track: the object at x = 64 (FITS 65) at the reference time, 60 .. 68 over the run
+    track = mo.object_track([tmp_path / "moved" / n for n in names])
+    assert track["MOVPX"][0] == pytest.approx(65.0, abs=0.05)
+    assert track["MOVPY"][0] == pytest.approx(61.0, abs=0.05)
+    assert (track["MOVX1"][0], track["MOVX2"][0]) == pytest.approx((61.0, 69.0), abs=0.05)
 
 
 def test_shift_keeps_flux_and_marks_uncovered_pixels():
@@ -102,14 +109,34 @@ def test_no_ephemeris_is_a_warning_not_a_crash(monkeypatch):
     assert "JPL Horizons" in messages[0] and "star stack is written" in messages[0]
 
 
-def test_planets_come_from_astropy_without_network(monkeypatch):
-    def no_horizons(*args, **kwargs):
-        raise AssertionError("planets need no network")
+def test_planets_from_horizons_with_an_offline_fallback(monkeypatch):
+    messages = []
+    monkeypatch.setattr(mo.terminal_output, "print_to_terminal",
+                        lambda text, **kw: messages.append(text))
+    asked = []
 
-    monkeypatch.setattr(mo, "_horizons_positions", no_horizons)
+    def horizons(designation, times, location):
+        asked.append(designation)
+        return np.zeros(len(times)), np.zeros(len(times))
+
+    monkeypatch.setattr(mo, "_horizons_positions", horizons)
+    mo.ephemeris_positions("Uranus", Time([T0, T0 + 2 * u.hour]))
+    assert asked == ["799"] and not messages  # the planet, not the system barycentre
+
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("Name or service not known")
+
+    monkeypatch.setattr(mo, "_horizons_positions", offline)
     ra, dec = mo.ephemeris_positions("Uranus", Time([T0, T0 + 2 * u.hour]))
+    assert "from astropy" in messages[0]
     rate = np.hypot((ra[1] - ra[0]) * np.cos(np.radians(dec[0])), dec[1] - dec[0]) * 3600 / 2
     assert rate == pytest.approx(6.2, abs=0.3)  # arcsec per hour, near the 2021 opposition
+    #   astrometric like the star catalogues (Horizons 799: 39.96585, 15.11605),
+    #   not GCRS with its 20" of aberration
+    t = Time([2459528.41003], format="jd", scale="utc")
+    ra, dec = mo.ephemeris_positions("Uranus", t)
+    offset = np.hypot((ra[0] - 39.96585) * np.cos(np.radians(15.116)), dec[0] - 15.11605) * 3600
+    assert offset < 8.0
     assert mo.major_body("URANUS") == "uranus" and mo.major_body("NGC 7789") is None
 
 
@@ -166,7 +193,137 @@ def test_archive_pipeline_stacks_on_the_object(tmp_path, monkeypatch):
     data = np.nan_to_num(np.asarray(stack.data, dtype=float))
     #   sharp object: the stack peak is as high as in a single frame
     assert data[60, 64] == pytest.approx(10.0 + 3000.0, rel=0.05)
+    #   the track, not the shift of the first frame
+    assert "MOVDX" not in stack.header and stack.header["MOVX1"] == pytest.approx(61.0, abs=0.05)
+    #   no star stack in tmp_path / "stack": no composite
+    assert not (tmp_path / "stack" / "composite").exists()
 
     monkeypatch.setattr(mo, "ephemeris_positions", lambda *a, **k: None)
     assert stack_on_moving_object(table, tmp_path, tmp_path / "stack2", name="Uranus",
                                   target_id="T01", settings=settings, log=lambda *_: None) == []
+
+
+def _scene(moon=(40.0, 100.0)):
+    """Star and object stack of a field with three stars and an object with a
+    moon moving RATE_X * 4 px per hour along +x over -1 .. +1 h."""
+    hours = np.linspace(-1.0, 1.0, 21)
+    rate = 4 * RATE_X
+    stars = _blob(30, 30, 500) + _blob(120, 90, 800) + _blob(100, 40, 600)
+    on_stars = np.zeros((NY, NX))
+    on_object = np.zeros((NY, NX))
+    for h in hours:
+        on_stars += _blob(60 + rate * h, 60, 3000) + _blob(moon[0] + rate * h, moon[1], 400)
+        on_object += (_blob(30 - rate * h, 30, 500) + _blob(120 - rate * h, 90, 800)
+                      + _blob(100 - rate * h, 40, 600))
+    n = len(hours)
+    rng = np.random.default_rng(1)
+    star_stack = 10.0 + stars + on_stars / n + rng.normal(0, 1.0, (NY, NX))
+    object_stack = 15.0 + on_object / n + _blob(60, 60, 3000) + _blob(*moon, 400) \
+        + rng.normal(0, 1.0, (NY, NX))
+    track = (60.0, 60.0, 60.0 + rate * hours[0], 60.0, 60.0 + rate * hours[-1], 60.0)
+    return star_stack, object_stack, track
+
+
+def _write_stack(path, data, track=None):
+    ccd = CCDData(data.astype(np.float32), unit="electron/s", wcs=_grid_wcs(),
+                  uncertainty=StdDevUncertainty(np.ones((NY, NX), dtype=np.float32)))
+    ccd.meta.update({"FILTER": "V", "FWHMMED": 3.5})
+    if track is not None:
+        ccd.meta[mo.MOVING_OBJECT_KEY] = "Uranus"
+        for key, value in zip(mo.TRACK_KEYS, track, strict=True):
+            ccd.meta[key] = value + 1.0  # FITS pixels
+    ccd.write(path, overwrite=True)
+    return path
+
+
+def test_composite_region_takes_object_and_moon_not_stars():
+    star, obj, track = _scene()
+    region, n_sources = mo.composite_region(star, obj, track, 3.5)
+    assert n_sources == 2  # object and moon
+    #   predicted 8 px off (offline ephemeris): the object is found nearby
+    off = [v + (8.0 if i % 2 == 0 else -3.0) for i, v in enumerate(track)]
+    assert np.array_equal(mo.composite_region(star, obj, off, 3.5)[0], region)
+    #   the object, its trail in the star stack (x 44 .. 76) and the moon's
+    assert region[60, 60] and region[60, 45] and region[60, 75] and region[100, 40]
+    assert region[100, 25] and region[100, 55]
+    #   the stars stay sharp from the star stack
+    assert not region[30, 30] and not region[90, 120] and not region[40, 100]
+
+
+def test_composite_stack(tmp_path):
+    star, obj, track = _scene()
+    star_path = _write_stack(tmp_path / "star.fit", star)
+    object_path = _write_stack(tmp_path / "object.fit", obj, track)
+    out = mo.composite_stack(star_path, object_path, tmp_path / "composite" / "c.fit")
+    composite = CCDData.read(out)
+    data = np.asarray(composite.data, dtype=float)
+    header = composite.header
+    assert header[mo.COMPOSITE_KEY] and header[mo.MOVING_OBJECT_KEY] == "Uranus"
+    assert header["COMPOFF"] == pytest.approx(5.0, abs=0.5)  # sky of the object stack
+    #   sharp object and moon, sky level of the star stack
+    assert data[60, 60] == pytest.approx(10.0 + 3000.0, rel=0.01)
+    assert data[100, 40] == pytest.approx(10.0 + 400.0, rel=0.03)
+    #   no trail left: at the trail ends only sky
+    assert abs(data[60, 46] - 10.0) < 5.0 and abs(data[60, 74] - 10.0) < 5.0
+    #   the stars from the star stack (the one at (100, 40) in the feathered seam)
+    for x, y in ((30, 30), (120, 90), (100, 40)):
+        assert data[y, x] == pytest.approx(star[y, x], rel=0.01)
+    assert composite.uncertainty is not None and composite.wcs.has_celestial
+
+
+def test_composite_needs_the_track(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(mo.terminal_output, "print_to_terminal",
+                        lambda text, **kw: messages.append(text))
+    star, obj, _track = _scene()
+    star_path = _write_stack(tmp_path / "star.fit", star)
+    object_path = _write_stack(tmp_path / "object.fit", obj)
+    assert mo.composite_stack(star_path, object_path, tmp_path / "c.fit") is None
+    assert "stack again" in messages[0] and not (tmp_path / "c.fit").exists()
+
+
+def test_archive_pipeline_writes_the_composite(tmp_path, monkeypatch):
+    from ost_photometry.reduce.workflow.combine import (
+        StackSettings,
+        stack_aligned_frames,
+        stack_on_moving_object,
+    )
+
+    w, names = _aligned_frames(tmp_path)
+    monkeypatch.setattr(mo, "ephemeris_positions", _fake_ephemeris(w))
+    table = Table({"file": names, "filter": ["V"] * 3, "camera": ["qhy600m"] * 3,
+                   "rejected": [False] * 3, "aligned": [True] * 3, "stack_weight": [1.0] * 3,
+                   "fwhm_px": [3.0] * 3, "exptime": [0.0] * 3})
+    settings = StackSettings(stack_weighting="none")
+    quiet = {"name": "Uranus", "target_id": "T01", "settings": settings, "log": lambda *_: None}
+    stars = stack_aligned_frames(table, tmp_path, tmp_path / "stack", **quiet)
+    rows = stack_on_moving_object(table, tmp_path, tmp_path / "stack", **quiet)
+    assert [r["target_name"] for r in rows] == ["Uranus (on Uranus)",
+                                                "Uranus (composite on Uranus)"]
+    composite = Path(rows[1]["path"])
+    assert composite.relative_to(tmp_path / "stack") == Path("composite") / Path(
+        stars[0]["path"]).relative_to(tmp_path / "stack")
+    data = np.asarray(CCDData.read(composite).data, dtype=float)
+    assert data[60, 64] == pytest.approx(10.0 + 3000.0, rel=0.05)  # sharp object
+    assert data[30, 30] == pytest.approx(10.0 + 500.0, rel=0.05)  # sharp star
+
+    off = StackSettings(stack_weighting="none", moving_object_composite=False)
+    rows = stack_on_moving_object(table, tmp_path, tmp_path / "stack2",
+                                  **{**quiet, "settings": off})
+    assert len(rows) == 1
+
+
+def test_reduce_main_composites(tmp_path):
+    from types import SimpleNamespace
+
+    from ost_photometry.reduce.workflow.main import _aligned_grid_wcs, _composite_moving_object
+
+    star, obj, track = _scene()
+    _write_stack(tmp_path / "combined_filter_V.fit", star)
+    (tmp_path / "on_object").mkdir()
+    _write_stack(tmp_path / "on_object" / "combined_filter_V.fit", obj, track)
+    _write_stack(tmp_path / "on_object" / "combined_filter_B.fit", obj, track)  # no star stack
+    _composite_moving_object(tmp_path, SimpleNamespace(moving_object="Uranus"))
+    assert [p.name for p in (tmp_path / "composite").iterdir()] == ["combined_filter_V.fit"]
+    #   the grid WCS from an aligned frame that has one (no plate solving)
+    assert _aligned_grid_wcs(tmp_path, ["combined_filter_V.fit"], None).has_celestial
