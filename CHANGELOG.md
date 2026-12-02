@@ -33,10 +33,13 @@ section of this file.
   stack, in `stacks/<target>/composite/` (`StackSettings.moving_object_composite`)
   or `<output>/composite/` (`reduce_main(moving_object_composite=...)`),
   both on by default. Co-moving sources are those sharper in the object
-  stack than in the star stack (plus the target, searched around the
-  ephemeris position); they are taken with their trail in the star stack
-  and a margin of one FWHM, the seam feathered and the sky matched. Uranus
-  2021-11-09: planet and four moons sharp, stars sharp.
+  stack than anywhere along the track in the star stack (plus the target,
+  searched around the ephemeris position), away from the edges; they are
+  taken with their trail in the star stack and a margin of one FWHM, the
+  seam feathered and the sky matched. Uranus 2021-11-09: planet and moons
+  sharp, stars sharp (also the faint ones, which are displaced in the
+  object stack of a filter whose frames are not centred on the reference
+  time).
 
 - **`unknown_temperature_policy`** (`PlanSettings`, archive pipeline
   `2_classify_and_group.py`) for frames without a sensor temperature (no
@@ -85,6 +88,16 @@ section of this file.
   `OFFSET` split one session into two units with separate calibration.
 
 ### Fixed
+
+- **Frame flux factors of stacks with mixed exposure times**
+  (`quality.frame_flux_scales`): the stars came from the frame with the
+  largest weight, with FWHM weighting often a short exposure. Its "stars"
+  were mostly cosmic-ray hits and hot pixels that the other frames lack, so
+  the long frames got factors of 10-20 (Uranus 2021, R: 1.7 s and 30 s
+  frames, noisy stacks, wrong sky level). The reference is now the best
+  weighted of the longest exposures, and the stars must stay unsaturated in
+  the longest exposure. Frames shifted onto a moving object (`MOVDX` /
+  `MOVDY`) are measured where their stars are (factors up to 122 before).
 
 - **Archive dark / bias finder for lights without a sensor temperature**:
   the request sent `NaN`, which is no JSON, and `1_fetch.py` stopped. Now it

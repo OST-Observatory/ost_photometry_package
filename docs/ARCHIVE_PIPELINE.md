@@ -249,10 +249,15 @@ object stack and everything else from the star stack
 (`moving_object.composite_stack`; `reduce_main` writes `<output>/composite/`):
 
 1. Sources of the object stack (smoothed by the FWHM, 3 sigma) that are
-   sharper there than in the star stack (peak ratio > 1.3, peak > 5 sigma)
-   move with the object: its moons. Stars trail in the object stack and
-   fail this test. The target is always taken: the brightest source within
-   max(4 FWHM, 15 px) of the ephemeris position.
+   brighter there than anywhere along the track in the star stack (peak
+   ratio > 1.3, peak > 5 sigma) move with the object: its moons. A fixed
+   star is sharp somewhere along its track in the star stack and fails the
+   test, also when the frames of one filter are not centred on the
+   reference time (the star is then displaced in that object stack, not
+   only trailed). Sources within the track length plus 2 FWHM of the edge
+   or of uncovered pixels are left out (fewer frames there). The target is
+   always taken: the brightest source within max(4 FWHM, 15 px) of the
+   ephemeris position.
 2. Each such source is dilated along the track (its trail in the star
    stack) and by one FWHM; there the object stack is used.
 3. The seam is feathered (Gaussian, one FWHM) and the sky of the object

@@ -403,6 +403,19 @@ def _track_kernel(start: tuple[float, float], end: tuple[float, float]) -> np.nd
     return kernel
 
 
+def _max_over_offsets(data: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+    """``out[q] = max(data[q + k])`` over the offsets ``k`` of ``kernel``
+    (centred); outside the image ``-inf``."""
+    r = kernel.shape[0] // 2
+    out = np.full(data.shape, -np.inf, dtype=np.float32)
+    ny, nx = data.shape
+    for dy, dx in np.argwhere(kernel) - r:
+        dst = (slice(max(-dy, 0), ny - max(dy, 0)), slice(max(-dx, 0), nx - max(dx, 0)))
+        src = (slice(max(dy, 0), ny + min(dy, 0)), slice(max(dx, 0), nx + min(dx, 0)))
+        np.maximum(out[dst], data[src], out=out[dst])
+    return out
+
+
 def _background(data: np.ndarray) -> tuple[float, float]:
     """Sky level and noise (sigma-clipped, on a sub-sample of large images)."""
     step = max(1, int(math.sqrt(data.size / 2.0e6)))
@@ -430,10 +443,14 @@ def composite_region(
 
     ``track`` = (px, py, x1, y1, x2, y2), 0-based: the object at the
     reference time and at the first / last frame on the star grid. The
-    sources of the object stack that are sharper there than in the star
-    stack (the target, its moons) are taken with the trail they leave in
-    the star stack, plus a margin of one FWHM. Stars trail in the object
-    stack and stay out. The target itself (the brightest source within
+    sources of the object stack that are brighter there than anywhere along
+    the track in the star stack (the target, its moons) are taken with the
+    trail they leave in the star stack, plus a margin of one FWHM. A star
+    is sharp somewhere along its track in the star stack and stays out,
+    also when the frames of one filter are not centred on the reference
+    time (then it is displaced in the object stack, not only trailed).
+    Sources closer than the track length plus 2 FWHM to the edge or to
+    uncovered pixels are left out (fewer frames there). The target itself (the brightest source within
     ``max(4 FWHM, 15 px)`` of the predicted position, else that position) is
     always taken.
     """
@@ -446,10 +463,26 @@ def composite_region(
     labels, n_labels = ndimage.label(smooth_obj > sky_obj + 3.0 * noise_obj)
     boxes = ndimage.find_objects(labels)
     index = np.arange(1, n_labels + 1)
+    kernel = _track_kernel((x1 - px, y1 - py), (x2 - px, y2 - py))
     if n_labels:
         peak_obj = ndimage.maximum(smooth_obj, labels, index) - sky_obj
-        peak_star = ndimage.maximum(smooth_star, labels, index) - sky_star
-        comoving = (peak_obj > detection_sigma * noise_obj) & (peak_obj > sharpness * peak_star)
+        #   a fixed star at s lies in the object stack at s + (p_ref - p_t):
+        #   look for it in the star stack along the track from each pixel of
+        #   the source (in one filter the frames need not be centred on the
+        #   reference time, its stars are then displaced, not only trailed)
+        star_on_track = _max_over_offsets(smooth_star, kernel)
+        peak_star = ndimage.maximum(star_on_track, labels, index) - sky_star
+        del star_on_track
+        #   not near the edge or uncovered pixels: there the object stack has
+        #   fewer frames (the shift), more noise and edge artefacts
+        covered = np.pad(np.isfinite(obj) & np.isfinite(star), 1, constant_values=False)
+        distance = ndimage.distance_transform_edt(covered)[1:-1, 1:-1]
+        band = kernel.shape[0] // 2 + 2.0 * max(fwhm, 1.0)
+        peaks = ndimage.maximum_position(smooth_obj, labels, index)
+        inner = np.array([distance[y, x] > band for y, x in peaks], dtype=bool)
+        del distance
+        comoving = (inner & (peak_obj > detection_sigma * noise_obj)
+                    & (peak_obj > sharpness * peak_star))
     else:
         comoving = np.zeros(0, dtype=bool)
     iy, ix = int(round(py)), int(round(px))
@@ -469,7 +502,6 @@ def composite_region(
             local = np.where(labels[target_box] == target, smooth_obj[target_box], -np.inf)
             ty, tx = np.unravel_index(np.argmax(local), local.shape)
             iy, ix = int(ty + target_box[0].start), int(tx + target_box[1].start)
-    kernel = _track_kernel((x1 - px, y1 - py), (x2 - px, y2 - py))
     margin = _disk(max(fwhm, 1.0))
     pad = kernel.shape[0] // 2 + margin.shape[0] // 2 + 2
     region = np.zeros(obj.shape, dtype=bool)

@@ -203,7 +203,7 @@ def test_archive_pipeline_stacks_on_the_object(tmp_path, monkeypatch):
                                   target_id="T01", settings=settings, log=lambda *_: None) == []
 
 
-def _scene(moon=(40.0, 100.0)):
+def _scene(moon=(40.0, 80.0)):
     """Star and object stack of a field with three stars and an object with a
     moon moving RATE_X * 4 px per hour along +x over -1 .. +1 h."""
     hours = np.linspace(-1.0, 1.0, 21)
@@ -244,8 +244,8 @@ def test_composite_region_takes_object_and_moon_not_stars():
     off = [v + (8.0 if i % 2 == 0 else -3.0) for i, v in enumerate(track)]
     assert np.array_equal(mo.composite_region(star, obj, off, 3.5)[0], region)
     #   the object, its trail in the star stack (x 44 .. 76) and the moon's
-    assert region[60, 60] and region[60, 45] and region[60, 75] and region[100, 40]
-    assert region[100, 25] and region[100, 55]
+    assert region[60, 60] and region[60, 45] and region[60, 75] and region[80, 40]
+    assert region[80, 25] and region[80, 55]
     #   the stars stay sharp from the star stack
     assert not region[30, 30] and not region[90, 120] and not region[40, 100]
 
@@ -262,7 +262,7 @@ def test_composite_stack(tmp_path):
     assert header["COMPOFF"] == pytest.approx(5.0, abs=0.5)  # sky of the object stack
     #   sharp object and moon, sky level of the star stack
     assert data[60, 60] == pytest.approx(10.0 + 3000.0, rel=0.01)
-    assert data[100, 40] == pytest.approx(10.0 + 400.0, rel=0.03)
+    assert data[80, 40] == pytest.approx(10.0 + 400.0, rel=0.03)
     #   no trail left: at the trail ends only sky
     assert abs(data[60, 46] - 10.0) < 5.0 and abs(data[60, 74] - 10.0) < 5.0
     #   the stars from the star stack (the one at (100, 40) in the feathered seam)
@@ -327,3 +327,19 @@ def test_reduce_main_composites(tmp_path):
     assert [p.name for p in (tmp_path / "composite").iterdir()] == ["combined_filter_V.fit"]
     #   the grid WCS from an aligned frame that has one (no plate solving)
     assert _aligned_grid_wcs(tmp_path, ["combined_filter_V.fit"], None).has_celestial
+
+
+def test_displaced_stars_and_edge_artefacts_are_not_comoving():
+    """The frames of one filter need not be centred on the reference time:
+    a fixed star is then displaced in that filter's object stack (compact,
+    not only trailed). Edges of the object stack have fewer frames."""
+    star, obj, track = _scene()
+    #   the star at (100, 40) shows up 10 px further on (along the track) in
+    #   the object stack, as a compact source
+    obj = obj + _blob(110, 40, 600)
+    star_only = star + _blob(130, 70, 0.0)
+    #   an artefact at the lower edge of the object stack
+    obj = obj + _blob(80, 2, 200)
+    region, n_sources = mo.composite_region(star_only, obj, track, 3.5)
+    assert n_sources == 2  # object and moon only
+    assert not region[40, 110] and not region[2, 80]

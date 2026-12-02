@@ -397,6 +397,44 @@ def _flux_ratios(
     return out
 
 
+def _aperture_flux(cut: np.ndarray, bad: np.ndarray, dx: np.ndarray, dy: np.ndarray,
+                   r_ap: float, r_in: float, r_out: float, min_coverage: float) -> float:
+    """Sky-subtracted aperture flux of one cutout, scaled up for bad
+    aperture pixels; NaN with less than ``min_coverage`` of the aperture."""
+    r = np.hypot(dx, dy)
+    ap = r <= r_ap
+    good = ap & ~bad
+    if np.count_nonzero(good) < min_coverage * np.count_nonzero(ap):
+        return float("nan")
+    ann = (r >= r_in) & (r < r_out) & ~bad
+    if np.count_nonzero(ann) < 20:
+        return float("nan")
+    sky = sigma_clipped_stats(cut[ann], sigma=3.0, maxiters=5)[1]
+    return float(np.sum(cut[good] - sky)) * np.count_nonzero(ap) / np.count_nonzero(good)
+
+
+def _flux_ratios_moved(
+    frame: list[tuple[np.ndarray, np.ndarray]],
+    frame_offsets: list[tuple[np.ndarray, np.ndarray]],
+    reference: list[tuple[np.ndarray, np.ndarray]],
+    offsets: list[tuple[np.ndarray, np.ndarray]],
+    r_ap: float,
+    r_in: float,
+    r_out: float,
+    min_coverage: float = 0.97,
+) -> np.ndarray:
+    """:func:`_flux_ratios` for a frame whose stars sit elsewhere than in the
+    reference (frames shifted onto a moving object): each aperture on its
+    own star position and pixels."""
+    out = np.full(len(frame), np.nan)
+    for k, ((cut, bad), (dx, dy), (ref, ref_bad), (rdx, rdy)) in enumerate(
+            zip(frame, frame_offsets, reference, offsets, strict=True)):
+        f_ref = _aperture_flux(ref, ref_bad, rdx, rdy, r_ap, r_in, r_out, min_coverage)
+        if np.isfinite(f_ref) and f_ref > 0:
+            out[k] = _aperture_flux(cut, bad, dx, dy, r_ap, r_in, r_out, min_coverage) / f_ref
+    return out
+
+
 def frame_flux_scales(
     files: list[str] | list[Path],
     weights: np.ndarray | None = None,
@@ -407,8 +445,11 @@ def frame_flux_scales(
 ) -> FrameFluxScales:
     """Per-frame flux factors of aligned frames from their stars.
 
-    Bright, unsaturated, isolated stars of the reference frame (largest
-    weight) are measured at the same positions in every frame, in an
+    Bright, isolated, unsaturated stars of the reference frame (largest
+    weight among the longest exposures: short ones have few real stars, and
+    their stars may saturate in the long ones) are measured at
+    the same positions in every frame (frames shifted onto a moving object:
+    displaced by their ``MOVDX`` / ``MOVDY``), in an
     aperture of 3 × the largest FWHM (seeing changes move < 1 % of the flux
     across it) with a local sky annulus. The transmission ``t_i`` of a frame
     is the clipped median of its flux ratios to the reference; the factor
@@ -429,8 +470,14 @@ def frame_flux_scales(
 
     n = len(files)
     w = np.ones(n) if weights is None else np.asarray(weights, dtype=float)
-    ref = int(np.argmax(w)) if n else 0
     headers = [fits.getheader(f) for f in files]
+    #   reference: the largest weight among the longest exposures. A short
+    #   exposure has few real stars above its noise; cosmic-ray hits and hot
+    #   pixels then make most of its "stars", which the other frames lack.
+    exptimes = np.array([_header_float(h, "EXPTIME") for h in headers], dtype=float)
+    longest = np.isfinite(exptimes) & (exptimes >= 0.9 * np.nanmax(exptimes, initial=np.nan))
+    ref = int(np.argmax(np.where(longest, w, -np.inf))) if np.any(longest) else (
+        int(np.argmax(w)) if n else 0)
     fwhm = np.array([_header_float(h, "FWHM") for h in headers], dtype=float)
     finite = np.isfinite(fwhm) & (fwhm > 0)
     snoise = MIN_STACK_SNOISE
@@ -475,14 +522,27 @@ def frame_flux_scales(
     r_ap = 3.0 * fwhm_max
     r_in, r_out = r_ap + fwhm_max, r_ap + 3.0 * fwhm_max
     ny, nx = data.shape
-    edge = r_out + 2
+    #   frames shifted onto a moving object (MOVDX / MOVDY): their stars are
+    #   displaced by the difference of the shifts
+    move = np.array([[_header_float(h, "MOVDX"), _header_float(h, "MOVDY")] for h in headers])
+    move = np.where(np.isfinite(move), move, 0.0)
+    move -= move[ref]
+    edge = r_out + 2 + float(np.max(np.abs(move)))
     keep = (xs > edge) & (xs < nx - 1 - edge) & (ys > edge) & (ys < ny - 1 - edge)
-    #   SATLEVEL is in electrons per exposure; rate frames are per second
+    #   SATLEVEL is in electrons per exposure; rate frames are per second.
+    #   The stars must stay unsaturated in the longest exposure of the stack
+    #   (a short reference frame has stars that saturate in the long ones).
     sat = _header_float(ccd.header, "SATLEVEL")
     if np.isfinite(sat) and sat > 0:
         exptime = _header_float(ccd.header, "EXPTIME")
-        per_exposure = exptime if (ccd.unit is not None and ccd.unit.is_equivalent("electron/s")
-                                   and np.isfinite(exptime) and exptime > 0) else 1.0
+        longest = float(np.max(exptimes[np.isfinite(exptimes) & (exptimes > 0)], initial=np.nan))
+        rate = ccd.unit is not None and ccd.unit.is_equivalent("electron/s")
+        if not np.isfinite(longest):
+            per_exposure = 1.0
+        elif rate:
+            per_exposure = longest
+        else:
+            per_exposure = longest / exptime if np.isfinite(exptime) and exptime > 0 else 1.0
         keep &= peak * per_exposure < saturation_fraction * sat
     if len(xs) > 1:
         dist, _ = cKDTree(np.column_stack([xs, ys])).query(np.column_stack([xs, ys]), k=2)
@@ -494,14 +554,25 @@ def frame_flux_scales(
         return result(ones, np.full(n, np.nan), int(idx.size), "fewer than 5 isolated unsaturated stars")
     half = int(np.ceil(r_out)) + 1
     grid = np.mgrid[-half:half + 1, -half:half + 1]
-    offsets = [(grid[1] + int(round(x)) - x, grid[0] + int(round(y)) - y) for x, y in zip(xs[idx], ys[idx], strict=True)]
+
+    def offsets_at(x_pos, y_pos):
+        return [(grid[1] + int(round(x)) - x, grid[0] + int(round(y)) - y)
+                for x, y in zip(x_pos, y_pos, strict=True)]
+
+    offsets = offsets_at(xs[idx], ys[idx])
     reference = _star_cutouts(files[ref], xs[idx], ys[idx], half)
     transmission = np.full(n, np.nan)
     transmission[ref] = 1.0
     for i, f in enumerate(files):
         if i == ref:
             continue
-        ratios = _flux_ratios(_star_cutouts(f, xs[idx], ys[idx], half), reference, offsets, r_ap, r_in, r_out)
+        if np.any(np.abs(move[i]) > 0.01):
+            x_i, y_i = xs[idx] + move[i, 0], ys[idx] + move[i, 1]
+            ratios = _flux_ratios_moved(_star_cutouts(f, x_i, y_i, half), offsets_at(x_i, y_i),
+                                        reference, offsets, r_ap, r_in, r_out)
+        else:
+            ratios = _flux_ratios(_star_cutouts(f, xs[idx], ys[idx], half), reference, offsets,
+                                  r_ap, r_in, r_out)
         good = np.isfinite(ratios)
         if np.count_nonzero(good) >= 5:
             transmission[i] = sigma_clipped_stats(ratios[good], sigma=3.0, maxiters=5)[1]
