@@ -36,7 +36,7 @@ from ..detector_noise import (
 from ..grouping.classify import BIAS, DARK, FLAT, LIGHT, header_frame_type
 from ..grouping.darks import dark_exptime_tolerance
 from ..grouping.plan import light_block_reason
-from ..grouping.setup_keys import filter_name
+from ..grouping.setup_keys import canonical_filter_spelling, filter_name
 from ..image_collection import image_file_collection
 from ..masks import load_pixel_mask_files
 from ..storage import check_storage_dtype
@@ -148,8 +148,10 @@ def stage_frames(
     """Put frames of one type into ``dest`` for the directory-based workflow.
 
     Frames whose header ``IMAGETYP`` already names ``frame_type`` with the
-    spelling most frames use are symlinked; all others are copied with the
-    corrected ``IMAGETYP`` (raw cache files are never modified).
+    spelling most frames use and whose ``FILTER`` has the canonical spelling
+    (:func:`~ost_photometry.reduce.grouping.setup_keys.canonical_filter_spelling`)
+    are symlinked; all others are copied with the corrected keywords (raw
+    cache files are never modified).
     """
     dest = Path(dest)
     if dest.exists():
@@ -165,14 +167,23 @@ def stage_frames(
         if not source.is_file():
             continue
         link = dest / frame_link_name(str(row["frame_id"]), str(row.get("file_name") or source.name))
-        if str(row.get("imagetyp") or "").strip() == target_spelling:
+        raw_filter = str(row.get("filter") or "").strip()
+        filter_spelling = canonical_filter_spelling(raw_filter)
+        if (str(row.get("imagetyp") or "").strip() == target_spelling
+                and filter_spelling == raw_filter):
             link.symlink_to(source.resolve())
         else:
             with fits.open(source) as hdul:
-                hdul[0].header["IMAGETYP"] = target_spelling
-                hdul[0].header.add_history(
-                    f"IMAGETYP corrected to {target_spelling!r} by the archive pipeline"
-                )
+                header = hdul[0].header
+                if str(header.get("IMAGETYP", "")).strip() != target_spelling:
+                    header["IMAGETYP"] = target_spelling
+                    header.add_history(
+                        f"IMAGETYP corrected to {target_spelling!r} by the archive pipeline")
+                if filter_spelling != raw_filter:
+                    header["FILTER"] = filter_spelling
+                    header.add_history(
+                        f"FILTER {raw_filter!r} written as {filter_spelling!r} by the archive "
+                        "pipeline")
                 hdul.writeto(link, overwrite=True)
         staged.append(link)
     return staged
@@ -272,7 +283,7 @@ def stacked_frame_counts(plan: Mapping, frames: Table) -> dict[str, int]:
             tid = str(row.get("target_id", ""))
             stacked = bool(dict(targets.get(tid) or {}).get("stack", tid in targets))
             keys[str(fid)] = (tid, str(row.get("camera", "")),
-                              str(row.get("filter") or "").strip()) if stacked else None
+                              filter_name(row)) if stacked else None
     sizes: dict[tuple[str, str, str], int] = {}
     for key in keys.values():
         if key is not None:
@@ -577,8 +588,7 @@ def reduce_unit(
         if not reduced_path.is_file():
             report.skipped.append((str(row["frame_id"]), "reduction failed"))
             continue
-        filt = str(row.get("filter") or "").strip()
-        flat_id = flat_ids.get(filt, "")
+        flat_id = flat_ids.get(canonical_filter_spelling(row.get("filter")), "")
         flat_spec = dict(plan.get("masters", {}).get(flat_id, {}))
         with fits.open(reduced_path, mode="update") as hdul:
             header = hdul[0].header

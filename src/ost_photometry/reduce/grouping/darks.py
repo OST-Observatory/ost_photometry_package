@@ -78,15 +78,62 @@ def _split_placeholder_labels(rows: list[dict], keys: list[str]) -> list[str]:
     return out
 
 
+#: Gain and offset fields of :func:`electronic_key` (``g<gain>``, ``o<offset>``).
+_SETTING_NAMES = {3: "gain", 4: "offset"}
+
+
+def _fill_unknown_settings(keys: list[str]) -> tuple[list[str], list[str]]:
+    """Setup keys with an unknown gain / offset (``g-``, ``o-``: not in the
+    header) mapped onto the one setup of the same camera, binning and
+    readout mode whose known settings agree and that knows more of them;
+    left alone when there are several such setups (ambiguous). Returns the
+    keys and per frame the assumed settings (``"offset 0"``, or ``""``).
+    """
+    parts = {k: k.split("|") for k in dict.fromkeys(keys)}
+
+    def unknown(field: str) -> bool:
+        return field[1:] == "-"
+
+    def n_known(p: list[str]) -> int:
+        return sum(not unknown(p[i]) for i in _SETTING_NAMES)
+
+    def covers(general: list[str], specific: list[str]) -> bool:
+        """``specific`` is ``general`` with (some) unknown settings known."""
+        return (len(general) == len(specific) == 5 and general[:3] == specific[:3]
+                and all(unknown(general[i]) or general[i] == specific[i] for i in _SETTING_NAMES)
+                and n_known(specific) > n_known(general))
+
+    mapping: dict[str, tuple[str, str]] = {}
+    for key, p in parts.items():
+        if len(p) != 5 or not any(unknown(p[i]) for i in _SETTING_NAMES):
+            continue
+        candidates = [k for k, q in parts.items() if covers(p, q)]
+        most_specific = [k for k in candidates
+                         if not any(covers(parts[k], parts[c]) for c in candidates)]
+        if len(most_specific) != 1:
+            continue
+        target = parts[most_specific[0]]
+        text = ", ".join(f"{name} {target[i][1:]}" for i, name in _SETTING_NAMES.items()
+                         if unknown(p[i]) and not unknown(target[i]))
+        mapping[key] = (most_specific[0], text)
+    return ([mapping.get(k, (k, ""))[0] for k in keys],
+            [mapping.get(k, (k, ""))[1] for k in keys])
+
+
 def add_electronic_ids(table: Table, *, temp_tolerance: float = 2.0) -> Table:
     """Add ``electronic_id`` (setup key plus temperature cluster) and ``night``.
 
     Placeholder readout labels are merged unless their bias levels differ
-    (:func:`_split_placeholder_labels`).
+    (:func:`_split_placeholder_labels`). Frames without gain / offset in the
+    header join the setup of the other frames of their camera when that is
+    unambiguous (:func:`_fill_unknown_settings`; column
+    ``assumed_settings``).
     """
     out = table.copy()
     rows = [dict(zip(out.colnames, r, strict=True)) for r in out]
     keys = _split_placeholder_labels(rows, [electronic_key(r) for r in rows])
+    keys, assumed = _fill_unknown_settings(keys)
+    out["assumed_settings"] = np.array(assumed, dtype=str)
     temps = [sensor_temperature(r) for r in rows]
     ids = [""] * len(rows)
     for key in dict.fromkeys(keys):

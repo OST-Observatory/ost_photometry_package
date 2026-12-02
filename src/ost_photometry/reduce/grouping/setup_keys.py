@@ -129,8 +129,30 @@ def electronic_key(row: Mapping[str, object]) -> str:
     )
 
 
+#: Spellings of one narrowband or clear filter (compact: lower case, letters
+#: and digits only) -> the name the pipeline uses ("H alpha", "H_alpha",
+#: "Ha" -> "Halpha"). Broadband letters keep their case (R and r differ).
+_FILTER_ALIASES = {
+    "ha": "Halpha", "halpha": "Halpha", "hydrogenalpha": "Halpha",
+    "hb": "Hbeta", "hbeta": "Hbeta",
+    "oiii": "OIII", "o3": "OIII",
+    "sii": "SII", "s2": "SII",
+    "nii": "NII", "n2": "NII",
+    "clear": "Clear",
+}
+
+
+def canonical_filter_spelling(name: object) -> str:
+    """One spelling per filter: ``H alpha`` / ``H_alpha`` / ``Ha`` ->
+    ``Halpha``, ``O III`` -> ``OIII``, ``S II`` -> ``SII``, ``clear`` ->
+    ``Clear``; other names stripped and unchanged."""
+    text = _text(name)
+    return _FILTER_ALIASES.get(re.sub(r"[^a-z0-9]", "", text.lower()), text)
+
+
 def filter_name(row: Mapping[str, object]) -> str:
-    name = _text(row.get("filter"))
+    """Filter of a frame in its canonical spelling, ``none`` without one."""
+    name = canonical_filter_spelling(row.get("filter"))
     return name if name and name not in {"**LEER**", "-"} else "none"
 
 
@@ -162,6 +184,7 @@ def temperature_clusters(values: Sequence[float], tolerance: float = 2.0) -> lis
 __all__ = [
     "binning",
     "camera_id",
+    "canonical_filter_spelling",
     "electronic_key",
     "filter_name",
     "optical_key",

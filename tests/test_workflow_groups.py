@@ -105,6 +105,34 @@ def test_stage_frames_links_or_corrects(tmp_path):
     assert fits.getheader(tmp_path / "raw2.fit")["IMAGETYP"] == "Light Frame"  # raw untouched
 
 
+def test_stage_frames_unifies_the_filter_spelling(tmp_path):
+    from ost_photometry.reduce.workflow.groups import stage_frames
+
+    rows = []
+    for i, filt in enumerate(("Halpha", "H alpha", "R")):
+        path = tmp_path / f"raw{i}.fit"
+        fits.writeto(path, np.zeros((4, 4), dtype=np.uint16),
+                     fits.Header({"IMAGETYP": "Light Frame", "FILTER": filt}))
+        rows.append({"frame_id": str(i), "file_name": path.name, "local_path": str(path),
+                     "imagetyp": "Light Frame", "filter": filt})
+    staged = stage_frames(rows, tmp_path / "staged", "light")
+    assert [p.is_symlink() for p in staged] == [True, False, True]
+    assert fits.getheader(staged[1])["FILTER"] == "Halpha"
+    assert fits.getheader(tmp_path / "raw1.fit")["FILTER"] == "H alpha"  # raw untouched
+
+
+def test_old_filter_spellings_in_a_plan_ask_for_step_2(tmp_path):
+    import yaml
+
+    path = tmp_path / "calibration_plan.yaml"
+    path.write_text(yaml.safe_dump({
+        "version": 1, "masters": {"MF_1": {"kind": "flat"}},
+        "units": {"U01": {"flats": {"H alpha": "MF_1"}, "blocked_filters": {}}},
+    }))
+    with pytest.raises(ValueError, match="run 2_classify_and_group.py again"):
+        load_plan(path)
+
+
 def test_stack_planned_per_target(dataset, tmp_path):  # noqa: F811
     pytest.importorskip("ccdproc")
     pytest.importorskip("reproject")

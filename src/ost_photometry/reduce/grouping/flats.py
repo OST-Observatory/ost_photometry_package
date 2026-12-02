@@ -28,7 +28,7 @@ from scipy.ndimage import gaussian_filter, zoom
 
 from .classify import FLAT
 from .sessions import Session
-from .setup_keys import binning, camera_id, filter_name, telescope_id
+from .setup_keys import binning, camera_id, canonical_filter_spelling, filter_name, telescope_id
 
 CERTAIN, LIKELY, UNCERTAIN, REJECTED = "certain", "likely", "uncertain", "rejected"
 NO_FLAT_POLICIES = ("best_available", "skip_flat", "exclude_lights")
@@ -412,7 +412,7 @@ def assign_flats(
         result = FlatAssignment(sid, filt, binn, night)
         finite = [t for t in light_jds if math.isfinite(t)]
         t_lights = float(np.median(finite)) if finite else 0.5 * (session.start_jd + session.end_jd)
-        candidates = [fs for fs in sets if fs.filter == filt and fs.binning == binn
+        candidates = [fs for fs in sets if canonical_filter_spelling(fs.filter) == filt and fs.binning == binn
                       and fs.camera == session.camera]
         scored: list[FlatCandidate] = []
         for fs in candidates:

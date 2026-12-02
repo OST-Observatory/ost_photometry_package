@@ -69,6 +69,21 @@ section of this file.
   reasons. `missing_calibration_lines` groups the series to take per camera
   setup and shows settings missing in the headers as `?` instead of `nan`.
 
+- **One spelling per filter** in the grouping, the masters, the reduced
+  frames and the stacks (`setup_keys.canonical_filter_spelling`):
+  `H alpha` / `H_alpha` / `Ha` -> `Halpha`, `O III` -> `OIII`, `S II` ->
+  `SII`, also `Hbeta`, `NII`, `Clear`; broadband letters keep their case.
+  Before, each spelling was a filter of its own (own flats, own stacks).
+  The staged frames get the canonical `FILTER` (raw cache untouched). A
+  plan with old spellings stops `3_reduce_and_stack.py` with the request to
+  run step 2 again (its flats would otherwise not match).
+
+- **Frames without gain / offset in the header** join the setup of the
+  other frames of their camera (same binning and readout mode) when there
+  is exactly one such setup; the report and `calibration_groups.ecsv`
+  (column `assumed_settings`) name the assumed values. Before, a missing
+  `OFFSET` split one session into two units with separate calibration.
+
 ### Fixed
 
 - **Archive dark / bias finder for lights without a sensor temperature**:

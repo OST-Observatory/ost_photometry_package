@@ -61,6 +61,7 @@ from .sessions import UNKNOWN_SESSION, Session, segment_sessions, sessions_table
 from .setup_keys import (
     binning,
     camera_id,
+    canonical_filter_spelling,
     electronic_key,
     filter_name,
     sensor_temperature,
@@ -314,6 +315,18 @@ def build_calibration_plan(
 
     # 2. Electronic setups and nights
     frames = add_electronic_ids(frames, temp_tolerance=settings.temp_tolerance)
+    assumed = np.asarray(frames["assumed_settings"]).astype(str)
+    if np.any(assumed != ""):
+        used = ~np.asarray(frames["excluded"]) & np.asarray(frames["downloaded"], dtype=bool)
+        per_setting: dict[str, int] = {}
+        for text in assumed[used & (assumed != "")]:
+            per_setting[text] = per_setting.get(text, 0) + 1
+        if per_setting:
+            report.append(
+                f"{sum(per_setting.values())} frame(s) without gain / offset in the header "
+                "joined the only setup of their camera with these settings: "
+                + ", ".join(f"{text} ({n})" for text, n in per_setting.items())
+                + " (calibration_groups.ecsv, column assumed_settings)")
     frames["camera"] = np.array([camera_id(dict(zip(frames.colnames, r, strict=True)))
                                  for r in frames], dtype=str)
     roles = np.asarray(frames["role"]).astype(str)
@@ -881,8 +894,8 @@ def missing_calibration_lines(table: Table, file_name: str = "missing_calibratio
                                    if u))
         lines.append("    for " + ", ".join(users))
     if unknown:
-        lines.append("  ?: not in the FITS headers of these frames; use the camera's usual "
-                     "setting (frames with and without the keyword form separate setups).")
+        lines.append("  ?: not in the FITS headers of these frames; take them with the "
+                     "camera's usual setting.")
     return lines
 
 
@@ -1000,10 +1013,17 @@ def missing_calibrations(
     it), so the list can be turned into an acquisition plan (e.g. NINA).
     """
     setups: dict[str, dict] = {}
+
+    def n_known(row: Mapping) -> int:
+        return sum(math.isfinite(_float(row.get(k))) for k in ("gain", "offset", "set_temp"))
+
     for row in plan.frames:
         eid = str(row["electronic_id"]) if "electronic_id" in plan.frames.colnames else ""
-        if eid and eid not in setups and str(row["frame_type"]) in (LIGHT, FLAT):
-            setups[eid] = dict(zip(plan.frames.colnames, row, strict=True))
+        if eid and str(row["frame_type"]) in (LIGHT, FLAT):
+            values = dict(zip(plan.frames.colnames, row, strict=True))
+            #   the frame that knows the most settings (some lack gain / offset)
+            if eid not in setups or n_known(values) > n_known(setups[eid]):
+                setups[eid] = values
 
     #   per setup: exposure -> (users, reason); whether it has a bias
     exposures: dict[str, dict[float, tuple[list[str], str]]] = {}
@@ -1103,6 +1123,15 @@ def load_plan(path: str | Path) -> dict:
         for ref in [unit.get("bias"), unit.get("darks"), *dict(unit.get("flats") or {}).values()]:
             if ref and ref not in masters:
                 raise ValueError(f"Unit {unit_id} refers to unknown master {ref!r}")
+        filters = [*dict(unit.get("flats") or {}), *dict(unit.get("blocked_filters") or {}),
+                   *dict(unit.get("excluded_filters") or {})]
+        old = sorted({f for f in map(str, filters) if canonical_filter_spelling(f) != f})
+        if old:
+            raise ValueError(
+                f"{path}: filter spellings {', '.join(map(repr, old))} (unit {unit_id}) are now "
+                "unified (e.g. 'H alpha' -> 'Halpha'); run 2_classify_and_group.py again to "
+                "update the plan (the overrides are kept)."
+            )
     for mid, master in masters.items():
         for ref in (master.get("bias_id"), master.get("dark_id")):
             if ref and ref not in masters:

@@ -646,3 +646,35 @@ def test_report_lines_compact_and_missing_settings():
     assert "    note: filter none: no flat (no candidates)" not in compact
     assert "    missing: filter none: no flat (2 lights)" in compact
     assert "Reduction: 0 of 2 lights are reduced" in compact
+
+
+def test_filter_spellings_are_unified():
+    from ost_photometry.reduce.grouping.setup_keys import canonical_filter_spelling, filter_name
+
+    for spelling in ("Halpha", "H alpha", "H_alpha", "Ha", "H-alpha", "halpha"):
+        assert canonical_filter_spelling(spelling) == "Halpha"
+    assert canonical_filter_spelling("O III") == "OIII"
+    assert canonical_filter_spelling("S II") == "SII" and canonical_filter_spelling("clear") == "Clear"
+    #   broadband letters keep their case, unknown names stay
+    assert canonical_filter_spelling(" r ") == "r" and canonical_filter_spelling("R") == "R"
+    assert canonical_filter_spelling("u`") == "u`" and canonical_filter_spelling("Lum") == "Lum"
+    assert filter_name({"filter": ""}) == "none" and filter_name({"filter": "O III"}) == "OIII"
+
+
+def test_unknown_gain_or_offset_joins_the_known_setup():
+    from ost_photometry.reduce.grouping.darks import _fill_unknown_settings
+
+    keys = ["cam|1x1|m|g-|o-", "cam|1x1|m|g-|o0", "cam|1x1|m|g-|o0", "other|1x1|m|g-|o-"]
+    mapped, assumed = _fill_unknown_settings(keys)
+    assert mapped == ["cam|1x1|m|g-|o0", "cam|1x1|m|g-|o0", "cam|1x1|m|g-|o0",
+                      "other|1x1|m|g-|o-"]
+    assert assumed == ["offset 0", "", "", ""]
+    #   ambiguous: two offsets known for this camera
+    mapped, assumed = _fill_unknown_settings(["cam|1x1|m|g0|o-", "cam|1x1|m|g0|o0",
+                                              "cam|1x1|m|g0|o10"])
+    assert mapped[0] == "cam|1x1|m|g0|o-" and assumed[0] == ""
+    #   the most specific setup wins; other binning / readout never
+    mapped, assumed = _fill_unknown_settings(["cam|1x1|m|g-|o-", "cam|1x1|m|g-|o0",
+                                              "cam|1x1|m|g5|o0", "cam|2x2|m|g7|o0"])
+    assert mapped[:2] == ["cam|1x1|m|g5|o0"] * 2
+    assert assumed[:2] == ["gain 5, offset 0", "gain 5"]
