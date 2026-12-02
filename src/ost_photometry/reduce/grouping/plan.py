@@ -229,6 +229,8 @@ class CalibrationPlan:
     targets: Table
     orientations: dict[str, OrientationResult]
     report: list[str] = field(default_factory=list)
+    #: Notes of the grouping run (the start of ``report``)
+    log_lines: list[str] = field(default_factory=list)
 
 
 def _float(value: object) -> float:
@@ -553,7 +555,8 @@ def build_calibration_plan(
              zip(targets["target_id"], targets["target_name"], strict=True)], dtype=bool)
 
     plan = CalibrationPlan(settings, overrides, frames, sessions, sets, flat_choice,
-                           light_darks, masters, ordered, targets, orientations, report)
+                           light_darks, masters, ordered, targets, orientations, list(report),
+                           log_lines=list(report))
     plan.report.extend(_summary_lines(plan))
     return plan
 
@@ -648,38 +651,160 @@ def light_block_reason(
     return ""
 
 
-def _summary_lines(plan: CalibrationPlan) -> list[str]:
+def _flats_text(flats: Mapping[str, str]) -> str:
+    """``flats MF_..._2x2_{B, V}`` when the masters differ only by the filter."""
+    used = {f: m for f, m in sorted(flats.items()) if m}
+    none = [f for f, m in sorted(flats.items()) if not m]
+    parts = []
+    if used:
+        prefixes = {m[: -len(f)] for f, m in used.items() if m.endswith(f)}
+        if len(used) > 1 and len(prefixes) == 1 and all(m.endswith(f) for f, m in used.items()):
+            parts.append(f"flats {prefixes.pop()}{{{', '.join(used)}}}")
+        else:
+            parts.append("flats " + ", ".join(f"{f}={m}" for f, m in used.items()))
+    if none:
+        parts.append("no flat for filter " + ", ".join(none))
+    return "; ".join(parts) or "no filters"
+
+
+def _short_note(note: str) -> str:
+    """A unit note without the list of flats not used (kept in the report file)."""
+    for marker in ("; not used:", " not used:"):
+        if marker in note:
+            head = note.split(marker)[0].rstrip(" ;(")
+            return head + (")" if head.count("(") > head.count(")") else "") + " ..."
+    return note
+
+
+def _covered_by_block(note: str, unit: ReductionUnit) -> bool:
+    """Notes that only repeat why a unit is blocked (compact report)."""
+    if any(note.startswith(f"filter {f}:") for f in unit.blocked_filters):
+        return True
+    return bool(unit.blocked_exptimes) and (
+        note.startswith("no dark frames for this electronic setup")
+        or note.startswith("no usable dark for exposure"))
+
+
+def _blocked_counts(unit: ReductionUnit, frame_rows: Mapping[str, Mapping]) -> dict[str, int]:
+    """Blocking reason -> number of the unit's lights it blocks."""
+    counts: dict[str, int] = {}
+    for f in unit.light_ids:
+        reason = light_block_reason(frame_rows.get(f, {}), unit.blocked_filters,
+                                    unit.blocked_exptimes)
+        if reason:
+            counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _summary_lines(plan: CalibrationPlan, *, compact: bool = False) -> list[str]:
+    """Report of the plan: sessions, what is reduced (complete, partly,
+    waiting for calibration frames), flats, targets. ``compact`` (terminal):
+    notes without the lists of flats not used and without repeating the
+    blocking reasons; the report file has them in full."""
     lines = []
     frame_rows = {str(r["frame_id"]): dict(zip(plan.frames.colnames, r, strict=True))
                   for r in plan.frames} if len(plan.frames) else {}
     lines.append(f"Sessions: {len(plan.sessions)}")
+    width = max((len(s.session_id) for s in plan.sessions), default=0)
     for s in plan.sessions:
-        pa = f"{s.pa_mod180:.2f} deg" if math.isfinite(s.pa_mod180) else "unverified"
-        lines.append(f"  {s.session_id}: {len(s.frame_ids)} lights, orientation {pa}"
-                     f" ({'; '.join(s.evidence)})")
-    lines.append(f"Reduction units: {len(plan.units)}")
+        evidence = [e.replace(" (orientation unverified)", "") for e in s.evidence]
+        pa = f"PA {s.pa_mod180:6.2f} deg" if math.isfinite(s.pa_mod180) else "PA unverified "
+        lines.append(f"  {s.session_id:<{width}}  {_plural(len(s.frame_ids), 'light'):>10}  "
+                     f"{pa}  {'; '.join(evidence)}")
+
+    #   which lights are reduced
+    groups: dict[str, list[tuple[ReductionUnit, dict[str, int]]]] = {
+        "complete": [], "partly": [], "waiting": [], "forced": []}
     for unit in plan.units:
-        flats = ", ".join(f"{k}={v or '-'}" for k, v in sorted(unit.flats.items()))
-        lines.append(f"  {unit.unit_id}: {len(unit.light_ids)} lights, bias {unit.bias_id or '-'}"
-                     f", darks {unit.dark_id or '-'}, flats [{flats}]")
+        counts = _blocked_counts(unit, frame_rows) if unit.status != "ready" else {}
+        n_blocked = sum(counts.values())
+        if unit.status == "forced":
+            groups["forced"].append((unit, counts))
+        elif n_blocked == 0:
+            groups["complete"].append((unit, counts))
+        elif n_blocked < len(unit.light_ids):
+            groups["partly"].append((unit, counts))
+        else:
+            groups["waiting"].append((unit, counts))
+
+    def n_lights(group: str, *, blocked: bool | None = None) -> int:
+        total = 0
+        for unit, counts in groups[group]:
+            n = sum(counts.values())
+            total += (len(unit.light_ids) if blocked is None
+                      else n if blocked else len(unit.light_ids) - n)
+        return total
+
+    sessions = np.asarray(plan.frames["session_id"]).astype(str) if len(plan.frames) else []
+    n_no_unit = int(np.count_nonzero(sessions == UNKNOWN_SESSION))
+    n_total = sum(len(u.light_ids) for u in plan.units) + n_no_unit
+    n_reduced = (n_lights("complete") + n_lights("partly", blocked=False) + n_lights("forced"))
+    lines.append(f"Reduction: {n_reduced} of {_plural(n_total, 'light')} are reduced")
+    if groups["complete"]:
+        lines.append(f"  {_plural(len(groups['complete']), 'unit')} complete: "
+                     f"{_plural(n_lights('complete'), 'light')}")
+    if groups["partly"]:
+        lines.append(f"  {_plural(len(groups['partly']), 'unit')} partly complete: "
+                     f"{n_lights('partly', blocked=False)} of "
+                     f"{_plural(n_lights('partly'), 'light')}")
+    if groups["forced"]:
+        lines.append(f"  {_plural(len(groups['forced']), 'unit')} forced although incomplete "
+                     f"(overrides.force_units): {_plural(n_lights('forced'), 'light')}")
+    if groups["waiting"]:
+        lines.append(f"  {_plural(len(groups['waiting']), 'unit')} not reduced, waiting for "
+                     f"calibration frames: {_plural(n_lights('waiting'), 'light')}")
+    if n_no_unit:
+        lines.append(f"  {_plural(n_no_unit, 'light')} in no unit (between two sessions without "
+                     "a plate solution, session unknown): not reduced")
+
+    def unit_lines(unit: ReductionUnit, counts: dict[str, int], head: str) -> list[str]:
+        out = [f"  {unit.unit_id}: {head}"]
+        for reason, n in counts.items():
+            out.append(f"    missing: {reason} ({_plural(n, 'light')})")
+        out.append(f"    bias {unit.bias_id or '-'}, darks {unit.dark_id or '-'}; "
+                   f"{_flats_text(unit.flats)}")
         for note in unit.notes:
-            lines.append(f"    note: {note}")
-        if unit.status != "ready":
-            n_blocked = sum(
-                1 for f in unit.light_ids
-                if light_block_reason(frame_rows.get(f, {}), unit.blocked_filters,
-                                      unit.blocked_exptimes)
-            )
-            verb = ("reduced anyway (force_units)" if unit.forced
-                    else "not reduced until calibration is complete or the unit is in "
-                         "overrides.force_units")
-            lines.append(f"    INCOMPLETE: {n_blocked} of {len(unit.light_ids)} lights {verb}")
-            for filt, reason in unit.blocked_filters.items():
-                lines.append(f"      filter {filt}: {reason}")
-            for exptime, reason in unit.blocked_exptimes.items():
-                lines.append(f"      {exptime} s: {reason}")
+            if compact and counts and _covered_by_block(note, unit):
+                continue
+            out.append(f"    note: {_short_note(note) if compact else note}")
         for filt, reason in unit.excluded.items():
-            lines.append(f"    excluded filter {filt}: {reason}")
+            out.append(f"    excluded filter {filt}: {_short_note(reason) if compact else reason}")
+        return out
+
+    if groups["complete"]:
+        lines.append(f"Ready units ({_plural(n_lights('complete'), 'light')}):")
+        for unit, counts in groups["complete"]:
+            lines += unit_lines(unit, counts, _plural(len(unit.light_ids), "light"))
+    if groups["partly"]:
+        lines.append(f"Partly complete units ({n_lights('partly', blocked=False)} of "
+                     f"{_plural(n_lights('partly'), 'light')} reduced):")
+        for unit, counts in groups["partly"]:
+            n = len(unit.light_ids)
+            lines += unit_lines(unit, counts,
+                                f"{n - sum(counts.values())} of {_plural(n, 'light')} reduced")
+    if groups["forced"]:
+        lines.append(f"Forced units, incomplete calibration ({_plural(n_lights('forced'), 'light')}"
+                     "):")
+        for unit, counts in groups["forced"]:
+            lines += unit_lines(unit, counts, f"{_plural(len(unit.light_ids), 'light')} "
+                                              "reduced anyway (force_units)")
+    if groups["waiting"]:
+        lines.append(f"Units waiting for calibration frames ({_plural(n_lights('waiting'), 'light')}"
+                     ", not reduced):")
+        for unit, counts in groups["waiting"]:
+            lines += unit_lines(unit, counts, _plural(len(unit.light_ids), "light"))
+    if groups["waiting"] or groups["partly"]:
+        lines.append("  Hint: to reduce them anyway, overrides.force_units in calibration_plan.yaml "
+                     "(then this script again) or reduce_incomplete = True in "
+                     "3_reduce_and_stack.py.")
+        if any(u.blocked_exptimes for u, _c in groups["waiting"] + groups["partly"]):
+            lines.append("  Hint: missing darks are searched by 1_fetch.py with an archive login "
+                         "(dark finder).")
+
     counts = {CERTAIN: 0, LIKELY: 0, UNCERTAIN: 0, REJECTED: 0}
     for a in plan.flat_assignments:
         counts[a.category] = counts.get(a.category, 0) + 1
@@ -690,21 +815,74 @@ def _summary_lines(plan: CalibrationPlan) -> list[str]:
         line += f" ({used_anyway} rejected used anyway as best available, see unit notes)"
     lines.append(line)
     if len(plan.targets):
+        reduced: dict[str, int] = {}
+        for unit in plan.units:
+            for f in unit.light_ids:
+                row = frame_rows.get(f, {})
+                if unit.forced or not light_block_reason(row, unit.blocked_filters,
+                                                         unit.blocked_exptimes):
+                    target = str(row.get("target_id", ""))
+                    reduced[target] = reduced.get(target, 0) + 1
         lines.append("Targets:")
         for row in plan.targets:
             flag = "" if row["stack"] else " (not stacked)"
-            lines.append(f"  {row['target_id']} {row['target_name']}: {row['n_frames']} frames, "
-                         f"{row['exposure_s'] / 60:.0f} min [{row['frames']}]{flag}")
-    unknown = int(np.count_nonzero(np.asarray(plan.frames["session_id"]) == UNKNOWN_SESSION))
-    if unknown:
-        lines.append(f"{unknown} light frame(s) between two sessions without a plate solution "
-                     "were left out (session unknown).")
+            n_ok = reduced.get(str(row["target_id"]), 0)
+            lines.append(f"  {row['target_id']} {row['target_name']}: {row['n_frames']} frames "
+                         f"({n_ok} reduced), {row['exposure_s'] / 60:.0f} min "
+                         f"[{row['frames']}]{flag}")
     n_unknown_type = int(np.count_nonzero(np.asarray(plan.frames["frame_type"]) == UNKNOWN))
     if n_unknown_type:
         lines.append(f"{n_unknown_type} frame(s) of unknown type were ignored.")
     n_unknown_target = int(np.count_nonzero(np.asarray(plan.frames["target_id"]) == UNKNOWN_TARGET))
     if n_unknown_target:
         lines.append(f"{n_unknown_target} light frame(s) without a target were ignored.")
+    return lines
+
+
+def report_lines(plan: CalibrationPlan, *, compact: bool = False) -> list[str]:
+    """The plan report: notes of the grouping run and :func:`_summary_lines`.
+    ``compact`` for the terminal, else in full (``plan.report``)."""
+    return list(plan.log_lines) + _summary_lines(plan, compact=compact)
+
+
+def _setting(value: object, fmt: str = "g") -> str:
+    number = _float(value)
+    return format(number, fmt) if math.isfinite(number) else "?"
+
+
+def missing_calibration_lines(table: Table, file_name: str = "missing_calibrations.ecsv"
+                              ) -> list[str]:
+    """Report lines of :func:`missing_calibrations`, one block per camera
+    setup. Settings not in the FITS headers are shown as ``?``."""
+    if not len(table):
+        return []
+    setups: dict[str, list] = {}
+    for row in table:
+        setups.setdefault(str(row["electronic_id"]), []).append(row)
+    lines = [f"Calibration frames still to take: {len(table)} series for "
+             f"{_plural(len(setups), 'camera setup')} ({file_name}):"]
+    unknown = False
+    for rows in setups.values():
+        first = rows[0]
+        settings = [f"{first['camera']} {first['binning']}"]
+        if str(first["readout_mode"]).strip():
+            settings.append(f"readout {str(first['readout_mode']).strip()}")
+        settings += [f"gain {_setting(first['gain'])}", f"offset {_setting(first['offset'])}",
+                     f"{_setting(first['set_temp'])} C"]
+        unknown |= any("?" in x for x in settings)
+        lines.append("  setup " + ", ".join(settings))
+        series = []
+        for row in sorted(rows, key=lambda r: (r["kind"] != "dark", -float(r["exptime"]))):
+            what = (f"{row['n_frames']} x {row['exptime']:g} s darks" if row["kind"] == "dark"
+                    else f"{row['n_frames']} x bias")
+            series.append(what + ("" if row["required"] else " (recommended)"))
+        lines.append("    take " + ", ".join(series))
+        users = list(dict.fromkeys(u for row in rows for u in str(row["needed_for"]).split(";")
+                                   if u))
+        lines.append("    for " + ", ".join(users))
+    if unknown:
+        lines.append("  ?: not in the FITS headers of these frames; use the camera's usual "
+                     "setting (frames with and without the keyword form separate setups).")
     return lines
 
 
@@ -952,10 +1130,12 @@ __all__ = [
     "exptime_key",
     "light_block_reason",
     "load_plan",
+    "missing_calibration_lines",
     "missing_calibrations",
     "orientation_table",
     "plan_to_dict",
     "read_overrides",
+    "report_lines",
     "sessions_table",
     "write_frames",
     "write_missing_calibrations",

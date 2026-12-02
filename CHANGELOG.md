@@ -58,6 +58,17 @@ section of this file.
   skipped as before but no longer solved a second time in the workers (up
   to three ASTAP runs each).
 
+### Changed
+
+- **Calibration plan report** (archive pipeline step 2, `grouping_report.txt`):
+  starts with how many lights are reduced; units grouped as ready, partly
+  complete and waiting for calibration frames, each with what is missing
+  and for how many lights; per target the number of reduced lights;
+  sessions as aligned columns. `report_lines(plan, compact=True)` for the
+  terminal shortens the flat notes and does not repeat the blocking
+  reasons. `missing_calibration_lines` groups the series to take per camera
+  setup and shows settings missing in the headers as `?` instead of `nan`.
+
 ### Fixed
 
 - **Archive dark / bias finder for lights without a sensor temperature**:

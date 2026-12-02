@@ -365,7 +365,14 @@ def test_build_calibration_plan_end_to_end(dataset, tmp_path):
     # The shared flat master is 'likely' for night 1 but not for night 2.
     assert u1.status == "ready" and u2.status == "incomplete"
     assert "only rejected for this session" in u2.blocked_filters["V"]
-    assert any("INCOMPLETE: 3 of 3 lights" in line for line in plan.report)
+    report = "\n".join(plan.report)
+    assert "Reduction: 8 of 11 lights are reduced" in report
+    assert "Units waiting for calibration frames (3 lights, not reduced):" in report
+    assert f"  {u2.unit_id}: 3 lights" in report
+    assert "    missing: filter V: flat " in report and "(3 lights)" in report
+    assert f"  {u1.unit_id}: 8 lights" in report.split("Ready units (8 lights):")[1]
+    #   per target: M104 has 4 lights in each night, the second waits
+    assert "M104: 7 frames (4 reduced)" in report and "m57: 4 frames (4 reduced)" in report
 
     plan_path = write_plan(plan, tmp_path / "calibration_plan.yaml")
     write_frames(plan, tmp_path / "calibration_groups.ecsv")
@@ -580,3 +587,62 @@ def test_bias_outside_the_window_is_used_with_a_note():
     (result,) = assign_bias_dark(consumers, frames, window_days=30)
     assert result.bias is not None and result.darks is not None
     assert any("bias night" in n and "outside the 30-day window" in n for n in result.notes)
+
+
+def test_report_lines_compact_and_missing_settings():
+    from astropy.table import Table
+
+    from ost_photometry.reduce.grouping.plan import (
+        MISSING_COLUMNS,
+        ReductionUnit,
+        _short_note,
+        _summary_lines,
+        missing_calibration_lines,
+    )
+
+    note = ("filter OIII: flat rejected (p=0.00): best available FS_1 used anyway; "
+            "not used: FS_2 (25 frames) p=0.00 (other session(s) in between: S2)")
+    assert _short_note(note) == ("filter OIII: flat rejected (p=0.00): best available FS_1 "
+                                 "used anyway ...")
+    assert _short_note("filter none: no flat (no applicable flat (best_available); not used: "
+                       "FS_3 p=0.00)") == "filter none: no flat (no applicable flat (best_available)) ..."
+
+    table = Table(names=MISSING_COLUMNS,
+                  dtype=(str, str, str, str, str, float, float, str, float, float, int, bool,
+                         str, str, str))
+    table.add_row(("bias", "asi2600", "", "", "1x1", np.nan, np.nan, "Mode0", -10.0, 0.0, 50,
+                   False, "U01", "no bias", "asi2600|a"))
+    table.add_row(("dark", "asi2600", "", "", "1x1", np.nan, np.nan, "Mode0", -10.0, 120.0, 20,
+                   True, "U01", "no darks", "asi2600|a"))
+    table.add_row(("dark", "qhy600m", "", "", "2x2", 0.0, 0.0, "", np.nan, 50.0, 20,
+                   True, "MF_1;MF_2", "flat darks", "qhy600m|b"))
+    lines = missing_calibration_lines(table)
+    assert lines[0] == ("Calibration frames still to take: 3 series for 2 camera setups "
+                        "(missing_calibrations.ecsv):")
+    assert lines[1] == "  setup asi2600 1x1, readout Mode0, gain ?, offset ?, -10 C"
+    assert lines[2] == "    take 20 x 120 s darks, 50 x bias (recommended)"
+    assert lines[3] == "    for U01"
+    assert lines[4] == "  setup qhy600m 2x2, gain 0, offset 0, ? C"
+    assert lines[6] == "    for MF_1, MF_2"
+    assert lines[-1].startswith("  ?: not in the FITS headers")
+    assert "nan" not in "\n".join(lines)
+    assert missing_calibration_lines(table[:0]) == []
+
+    #   compact: the blocking reasons are not repeated as notes
+    from types import SimpleNamespace
+
+    unit = ReductionUnit("U01", "S1", "e", "asi2600", "t", light_ids=["a", "b"],
+                         flats={"none": ""}, blocked_filters={"none": "no flat"},
+                         notes=["no bias frames (dark scaling impossible)",
+                                "filter none: no flat (no candidates)"])
+    frames = Table({"frame_id": ["a", "b"], "filter": ["none", "none"], "exptime": [60.0, 60.0],
+                    "session_id": ["S1", "S1"], "frame_type": ["light", "light"],
+                    "target_id": ["T01", "T01"]})
+    plan = SimpleNamespace(frames=frames, sessions=[], units=[unit], flat_assignments=[],
+                           targets=Table())
+    full = _summary_lines(plan)
+    compact = _summary_lines(plan, compact=True)
+    assert "    note: filter none: no flat (no candidates)" in full
+    assert "    note: filter none: no flat (no candidates)" not in compact
+    assert "    missing: filter none: no flat (2 lights)" in compact
+    assert "Reduction: 0 of 2 lights are reduced" in compact

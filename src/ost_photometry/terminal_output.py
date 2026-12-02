@@ -90,7 +90,7 @@ _WARNING_WORDS = re.compile(
     r"impossible|still to take|unknown)\b",
     re.IGNORECASE,
 )
-_GOOD_WORDS = re.compile(r"^(done|finished|written|saved)\b", re.IGNORECASE)
+_GOOD_WORDS = re.compile(r"^(done|finished|written|saved|ready)\b", re.IGNORECASE)
 
 
 def auto_style(text: str) -> str:
