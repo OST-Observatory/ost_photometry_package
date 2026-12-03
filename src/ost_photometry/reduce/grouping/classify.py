@@ -241,15 +241,69 @@ def classify_frame(
     bias_level: float | None = None,
     thresholds: Mapping[str, float] = DEFAULT_THRESHOLDS,
 ) -> tuple[str, float, str]:
-    """``(frame_type, confidence, note)`` for one frame."""
+    """``(frame_type, confidence, note)`` for one frame, see
+    :func:`classify_frame_checked`."""
+    return classify_frame_checked(row, stats, bias_level=bias_level, thresholds=thresholds)[:3]
+
+
+def classify_frame_checked(
+    row: Mapping[str, object],
+    stats: Mapping[str, float] | None,
+    *,
+    bias_level: float | None = None,
+    thresholds: Mapping[str, float] = DEFAULT_THRESHOLDS,
+) -> tuple[str, float, str, str]:
+    """``(frame_type, confidence, note, conflict)`` for one frame.
+
+    The archive's type is trusted: the manual classification
+    (``exposure_type_user``, someone looked at the frame), else the
+    effective type (``exposure_type_effective``: header and ML classifier
+    agree, or a name rule such as arc lamps). Only without one (local data,
+    archive ``UK``) the image statistics decide. ``conflict`` is the type
+    the image statistics give when they disagree with the archive (reported,
+    the archive type is kept). Exceptions: a spectrograph frame (archive
+    ``spectrograph``) is spectroscopy unless it is a bias / dark, and an
+    over-exposed light or flat is ``saturated`` (unusable whatever its type).
+    """
+    spectrograph = str(row.get("spectrograph") or "").strip().upper()
+    user = str(row.get("exposure_type_user") or "").strip()
+    effective = str(row.get("exposure_type_effective") or "").strip().upper()
+    if user:
+        archive_kind, confidence, source = archive_frame_type(user), 1.0, \
+            "archive user classification"
+    elif effective and effective != "UK":
+        archive_kind, confidence, source = archive_frame_type(effective), 0.95, \
+            "archive effective type"
+    else:
+        archive_kind, confidence, source = UNKNOWN, 0.0, ""
+    if spectrograph not in {"", "N"} and archive_kind not in (BIAS, DARK):
+        return SPECTROSCOPY, 1.0, f"archive spectrograph {spectrograph}", ""
+    internal = _internal_type(row, stats, bias_level=bias_level, thresholds=thresholds)
+    if archive_kind == UNKNOWN:
+        return (*internal, "")
+    if internal[0] == SATURATED and archive_kind in (FLAT, LIGHT):
+        return SATURATED, internal[1], f"{internal[2]}; {source}: {archive_kind}", ""
+    measured = bool(stats) and math.isfinite(float(stats.get("median", float("nan"))))
+    if measured and internal[0] not in (UNKNOWN, archive_kind):
+        return (archive_kind, confidence,
+                f"{source}; image statistics say {internal[0]} ({internal[2]})", internal[0])
+    return archive_kind, confidence, source, ""
+
+
+def _internal_type(
+    row: Mapping[str, object],
+    stats: Mapping[str, float] | None,
+    *,
+    bias_level: float | None = None,
+    thresholds: Mapping[str, float] = DEFAULT_THRESHOLDS,
+) -> tuple[str, float, str]:
+    """Type from the spectrograph flag, name hints, image statistics and the
+    header / ML types (without the archive's manual or effective type)."""
     header_type = header_frame_type(row.get("imagetyp"))
     archive_header = archive_frame_type(row.get("exposure_type"))
     ml_type = archive_frame_type(row.get("exposure_type_ml"))
-    user_type = archive_frame_type(row.get("exposure_type_user"))
     claimed = header_type if header_type != UNKNOWN else archive_header
 
-    if str(row.get("exposure_type_user") or "").strip():
-        return user_type, 1.0, "archive user classification"
     if str(row.get("spectrograph") or "").strip().upper() not in {"", "N"}:
         return SPECTROSCOPY, 1.0, f"archive spectrograph {row.get('spectrograph')}"
     if ml_type == SPECTROSCOPY or archive_header == SPECTROSCOPY:
@@ -362,7 +416,8 @@ def classify_frames(
     compute_statistics: bool = True,
     n_cores_multiprocessing: int | None = None,
 ) -> Table:
-    """Add ``frame_type``, ``type_confidence``, ``type_note`` and statistics.
+    """Add ``frame_type``, ``type_confidence``, ``type_note``,
+    ``type_conflict`` (see :func:`classify_frame_checked`) and statistics.
 
     ``stats`` (one dict per row, or ``None``) can be passed in; otherwise
     :func:`frame_statistics` runs on every row with a readable
@@ -382,17 +437,20 @@ def classify_frames(
     usable = [st or {} for st in stats]
     levels = _bias_levels(rows, usable, limits)
 
-    types, confidences, notes = [], [], []
+    types, confidences, notes, conflicts = [], [], [], []
     for row, st in zip(rows, stats, strict=True):
-        kind, confidence, note = classify_frame(
+        kind, confidence, note, conflict = classify_frame_checked(
             row, st, bias_level=levels.get(electronic_key(row)), thresholds=limits
         )
         types.append(kind)
         confidences.append(confidence)
         notes.append(note)
+        conflicts.append(conflict)
     table["frame_type"] = np.array(types, dtype=str)
     table["type_confidence"] = np.array(confidences, dtype=float)
     table["type_note"] = np.array(notes, dtype=str)
+    #   image statistics against the archive's (kept) type
+    table["type_conflict"] = np.array(conflicts, dtype=str)
     for key in ("median", "noise", "fill", "n_stars", "n_extended", "anisotropy", "amplitude"):
         table[f"stat_{key}"] = np.array(
             [float(st.get(key, np.nan)) if st else np.nan for st in stats], dtype=float
@@ -420,6 +478,7 @@ __all__ = [
     "UNKNOWN",
     "archive_frame_type",
     "classify_frame",
+    "classify_frame_checked",
     "classify_frames",
     "compute_frame_statistics",
     "count_stars",

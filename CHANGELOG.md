@@ -95,6 +95,17 @@ section of this file.
   the camera name is the fallback when the header has none or a generic
   one. Before, one ASI2600 gave two cameras, sessions and units.
 
+- **The archive's frame type is trusted** (`classify_frame_checked`): the
+  manual classification, else the effective type (manual, name rule, or
+  header and ML classifier agreeing; new manifest column
+  `exposure_type_effective`, filled by `1_fetch.py`). The image statistics
+  decide only without one (archive `UK`, local data). When they disagree
+  the archive type is kept, the plan report warns and
+  `calibration_groups.ecsv` names the statistics' type (column
+  `type_conflict`). A spectrograph frame stays spectroscopy unless the
+  archive calls it bias / dark (a spectrum is a "light" in the archive), an
+  over-exposed light / flat stays `saturated`.
+
 ### Fixed
 
 - **Darks with cosmic rays taken for lights** (`classify_frame`): a frame

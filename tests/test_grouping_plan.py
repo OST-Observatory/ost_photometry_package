@@ -678,3 +678,17 @@ def test_unknown_gain_or_offset_joins_the_known_setup():
                                               "cam|1x1|m|g5|o0", "cam|2x2|m|g7|o0"])
     assert mapped[:2] == ["cam|1x1|m|g5|o0"] * 2
     assert assumed[:2] == ["gain 5, offset 0", "gain 5"]
+
+
+def test_archive_type_kept_with_a_warning(dataset, tmp_path):
+    manifest = manifest_from_directory(dataset)
+    first = int(np.flatnonzero(manifest["file_name"] == "b0.fit")[0])
+    manifest["exposure_type_effective"] = np.array([""] * len(manifest), dtype="U4")
+    manifest["exposure_type_effective"][first] = "DA"  # a light the archive calls dark
+    plan = build_calibration_plan(manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
+                                  log=lambda *_: None)
+    row = plan.frames[plan.frames["file_name"] == "b0.fit"][0]
+    assert row["frame_type"] == "dark" and row["type_conflict"] == "light"
+    assert any(line.startswith("Warning: for 1 frame(s) the image statistics disagree")
+               and "dark (statistics: light)" in line and "b0.fit" in line
+               for line in plan.report)

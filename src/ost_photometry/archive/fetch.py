@@ -159,6 +159,7 @@ def record_to_row(record: dict, *, role: str) -> dict[str, object]:
         "exposure_type_ml": _code(record.get("exposure_type_ml")),
         "ml_confidence": record.get("exposure_type_ml_confidence"),
         "exposure_type_user": _code(record.get("exposure_type_user")),
+        "exposure_type_effective": _code(record.get("effective_exposure_type")),
         "spectrograph": _code(record.get("spectrograph")),
         "main_target": record.get("main_target", "") or record.get("header_target_name", ""),
         "main_object_id": record.get("main_object_id") if record.get("main_object_id") else -1,

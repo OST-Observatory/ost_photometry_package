@@ -16,6 +16,7 @@ from ost_photometry.reduce.grouping.classify import (
     SPECTROSCOPY,
     UNKNOWN,
     classify_frame,
+    classify_frame_checked,
     classify_frames,
     count_stars,
     frame_statistics,
@@ -227,3 +228,39 @@ def test_archive_camera_name_as_fallback():
     assert setup_keys.camera_id({"instrume": "ZWO CCD ASI294MM Pro"}) == "asi294mm"
     #   the archive cannot tell either
     assert setup_keys.camera_id({"instrument_normalized": "QHY 600M or QHY 268M"}) == "unknown"
+
+
+def test_archive_manual_and_effective_types_are_trusted(tmp_path):
+    """Manual type (someone looked) > effective type (header and ML agree) >
+    image statistics; a disagreement of the statistics is reported."""
+    stars = frame_statistics(_write(tmp_path / "l.fit", _light()))
+    row = {"imagetyp": "Light Frame", "exptime": 60.0}
+    kind, conf, note, conflict = classify_frame_checked({**row, "exposure_type_effective": "DA"},
+                                                        stars)
+    assert (kind, conflict) == (DARK, LIGHT) and "image statistics say light" in note
+    kind, conf, note, conflict = classify_frame_checked(
+        {**row, "exposure_type_effective": "LI", "exposure_type_user": "FL"}, stars)
+    assert (kind, conf, conflict) == (FLAT, 1.0, LIGHT) and note.startswith("archive user")
+    assert classify_frame_checked({**row, "exposure_type_effective": "LI"}, stars) == (
+        LIGHT, 0.95, "archive effective type", "")
+    #   archive UK or local data: the statistics decide
+    assert classify_frame({**row, "exposure_type_effective": "UK"}, stars)[0] == LIGHT
+    #   a spectrum is a "light" in the archive; bias / darks of the spectrograph camera stay
+    assert classify_frame({**row, "exposure_type_user": "LI", "spectrograph": "B"},
+                          stars)[0] == SPECTROSCOPY
+    assert classify_frame({**row, "exposure_type_user": "DA", "spectrograph": "B"},
+                          stars)[0] == DARK
+    #   over-exposed: unusable whatever the archive says
+    sat = {"median": 62000.0, "noise": 50.0, "fill": 0.95, "n_stars": 0.0}
+    assert classify_frame({"imagetyp": "Flat Field", "exptime": 5.0,
+                           "exposure_type_effective": "FL"}, sat)[0] == "saturated"
+
+
+def test_classify_frames_records_the_conflicts(tmp_path):
+    rows = [{"frame_id": str(i), "file_name": f"f{i}.fit", "exptime": 60.0,
+             "imagetyp": "Light Frame", "exposure_type_effective": eff,
+             "local_path": _write(tmp_path / f"f{i}.fit", _light())}
+            for i, eff in enumerate(("LI", "DA", ""))]
+    table = classify_frames(manifest_from_rows(rows), n_cores_multiprocessing=1)
+    assert list(table["frame_type"]) == [LIGHT, DARK, LIGHT]
+    assert list(table["type_conflict"]) == ["", LIGHT, ""]

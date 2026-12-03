@@ -53,6 +53,8 @@ MANIFEST_COLUMNS: tuple[tuple[str, type, object], ...] = (
     ("exposure_type_ml", str, ""),
     ("ml_confidence", float, np.nan),
     ("exposure_type_user", str, ""),
+    #   the archive's effective type: manual, name rule, or header and ML agreeing
+    ("exposure_type_effective", str, ""),
     ("spectrograph", str, ""),
     ("main_target", str, ""),
     ("main_object_id", int, -1),

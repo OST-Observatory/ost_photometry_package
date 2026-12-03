@@ -302,6 +302,25 @@ def build_calibration_plan(
             notes[i] = "manual override"
     frames["frame_type"] = np.array(types, dtype=str)
     frames["type_note"] = np.array(notes, dtype=str)
+    if "type_conflict" not in frames.colnames:
+        frames["type_conflict"] = np.array([""] * len(frames), dtype=str)
+    conflicts = np.array([str(c) for c in frames["type_conflict"]], dtype=object)
+    conflicts[np.array([n == "manual override" for n in notes], dtype=bool)] = ""
+    frames["type_conflict"] = np.array(conflicts, dtype=str)
+    disagree = np.flatnonzero(conflicts != "")
+    if disagree.size:
+        pairs: dict[str, int] = {}
+        for i in disagree:
+            key = f"{types[i]} (statistics: {conflicts[i]})"
+            pairs[key] = pairs.get(key, 0) + 1
+        names = [str(frames["file_name"][i]) for i in disagree[:5]]
+        report.append(
+            f"Warning: for {disagree.size} frame(s) the image statistics disagree with the "
+            "archive type, which is kept: "
+            + ", ".join(f"{n} x {k}" for k, n in sorted(pairs.items(), key=lambda kv: -kv[1]))
+            + f"; e.g. {', '.join(names)}"
+            + (" ..." if disagree.size > 5 else "")
+            + " (calibration_groups.ecsv, column type_conflict)")
     frames["excluded"] = np.array([str(f) in excluded for f in frames["frame_id"]], dtype=bool)
     processed = processed_frames(frames)
     if processed.any():
