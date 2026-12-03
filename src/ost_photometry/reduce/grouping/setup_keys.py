@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from ...camera_specs import (
+    CAMERA_FILLER,
     normalize_camera_id,
     normalize_instrument_name,
     normalize_readout_mode,
@@ -53,10 +54,11 @@ def _slug(text: str) -> str:
 
 
 def camera_id(row: Mapping[str, object]) -> str:
-    """Stable camera identifier, e.g. ``qhy600m``, ``qhy268``, ``sbig-st-8``.
+    """Stable camera identifier, e.g. ``qhy600m``, ``qhy268``, ``st-8``.
 
     The FITS ``INSTRUME`` (with chip-size resolution of generic driver
-    names) wins over the archive's instrument string. Unknown cameras get a
+    names) wins over the archive's canonical name (``instrument_normalized``)
+    and its raw instrument string. Unknown cameras get a
     slug of their name; frames without any instrument get ``unknown``.
     """
     header_name = normalize_instrument_name(
@@ -66,13 +68,21 @@ def camera_id(row: Mapping[str, object]) -> str:
         row.get("xbinning", 1),
         row.get("ybinning", 1),
     )
-    name = header_name or _text(row.get("instrument_archive"))
-    if not name:
+    archive_name = _text(row.get("instrument_normalized"))
+    if archive_name.lower() in {"unknown", ""} or " or " in archive_name:
+        archive_name = ""  # the archive could not tell either
+    names = [n for n in (header_name, archive_name, _text(row.get("instrument_archive"))) if n]
+    if not names:
         return "unknown"
-    catalog_id = normalize_camera_id(name)
-    if catalog_id:
-        return catalog_id
-    return _slug(_CAMERA_SUFFIXES.sub("", name)) or "unknown"
+    for name in names:
+        catalog_id = normalize_camera_id(name)
+        if catalog_id:
+            return catalog_id
+    #   not in the catalogue: the archive's canonical name, else the header's;
+    #   without vendor, "CCD", "Camera", "Pro" and parenthesised parts, so
+    #   that "SBIG ST-8 3 CCD Camera" and "ST-8" give the same id
+    name = archive_name or names[0]
+    return _slug(CAMERA_FILLER.sub(" ", _CAMERA_SUFFIXES.sub("", name))) or _slug(name) or "unknown"
 
 
 def telescope_id(row: Mapping[str, object]) -> str:

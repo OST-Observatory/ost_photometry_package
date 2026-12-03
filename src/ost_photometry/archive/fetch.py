@@ -152,6 +152,8 @@ def record_to_row(record: dict, *, role: str) -> dict[str, object]:
         "jd": jd,
         "exptime": record.get("exptime"),
         "instrument_archive": record.get("instrument", ""),
+        "instrument_normalized": record.get("instrument_normalized", "") or "",
+        "filter_normalized": record.get("filter_normalized", "") or "",
         "telescope": record.get("telescope", ""),
         "exposure_type": _code(record.get("exposure_type")),
         "exposure_type_ml": _code(record.get("exposure_type_ml")),

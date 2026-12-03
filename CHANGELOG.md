@@ -87,7 +87,22 @@ section of this file.
   (column `assumed_settings`) name the assumed values. Before, a missing
   `OFFSET` split one session into two units with separate calibration.
 
+- **Camera ids independent of the spelling**: vendor, "CCD", "Camera",
+  "Pro" and parenthesised parts are ignored (`ZWO CCD ASI2600MC Pro(2600)`
+  = `asi2600`; `SBIG ST-8 3 CCD Camera` = `ST-8` = `st-8`, before
+  `sbig-st-8`). The archive's canonical camera and filter names
+  (`instrument_normalized`, `filter_normalized`) are kept in the manifest;
+  the camera name is the fallback when the header has none or a generic
+  one. Before, one ASI2600 gave two cameras, sessions and units.
+
 ### Fixed
+
+- **Darks with cosmic rays taken for lights** (`classify_frame`): a frame
+  whose header says dark / bias stays one when its "stars" are sharp (no
+  light at 2 px from the peak: cosmic rays, hot-pixel clusters). SBIG ST-8
+  darks of 100 s (BACHES night 2022-01-17) had 11-13 such sources and
+  became lights of a target of their own. Star fields keep 87-100 % of
+  their sources; statistics column `stat_n_extended`.
 
 - **Frame flux factors of stacks with mixed exposure times**
   (`quality.frame_flux_scales`): the stars came from the frame with the

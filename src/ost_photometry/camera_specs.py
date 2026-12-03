@@ -52,6 +52,7 @@ CAMERA_ALIASES = {
     "zwo asi2600": "asi2600",
     "zwo asi2600mc": "asi2600",
     "zwo asi2600mm": "asi2600",
+    "zwo asi2600mc pro": "asi2600",
 }
 
 READOUT_ALIASES = {
@@ -135,7 +136,18 @@ def spec_dir() -> Path:
     return Path(str(files("ost_photometry.data") / _SPEC_DIR_NAME))
 
 
+#: Words and vendor names that do not identify the model ("ZWO CCD
+#: ASI2600MC Pro(2600)" = "ASI2600MC"); parenthesised parts are dropped too.
+CAMERA_FILLER = re.compile(r"\(.*?\)|\b(ccd|camera|cameras|pro|zwo|sbig)\b", re.IGNORECASE)
+
+
+def _compact_camera(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
 def normalize_camera_id(camera: str) -> str | None:
+    """Camera id of the catalogue (``qhy600m``, ``asi2600``, ...) for a
+    header / archive name in any spelling, else ``None``."""
     key = str(camera).strip().lower().replace("_", " ")
     key = " ".join(key.split())
     compact = key.replace(" ", "").replace("-", "")
@@ -146,6 +158,11 @@ def normalize_camera_id(camera: str) -> str | None:
     for alias, cam_id in CAMERA_ALIASES.items():
         if alias.replace(" ", "").replace("-", "") == compact:
             return cam_id
+    core = _compact_camera(CAMERA_FILLER.sub(" ", key))
+    if core:
+        for alias, cam_id in CAMERA_ALIASES.items():
+            if _compact_camera(CAMERA_FILLER.sub(" ", alias)) == core:
+                return cam_id
     return None
 
 

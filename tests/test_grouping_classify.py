@@ -20,6 +20,7 @@ from ost_photometry.reduce.grouping.classify import (
     count_stars,
     frame_statistics,
     header_frame_type,
+    star_counts,
     type_disagreements,
 )
 
@@ -144,8 +145,8 @@ def test_camera_ids_and_keys():
            "xbinning": 3, "ybinning": 3, "readoutm": "Normal", "gain": 0, "offset": 5,
            "filter": "V", "telescop": "Planewave CDK20"}
     assert setup_keys.camera_id(qhy) == "qhy600m"
-    assert setup_keys.camera_id({"instrument_archive": "SBIG ST-8 3 CCD Camera"}) == "sbig-st-8"
-    assert setup_keys.camera_id({"instrume": "SBIG ST-8"}) == "sbig-st-8"
+    assert setup_keys.camera_id({"instrument_archive": "SBIG ST-8 3 CCD Camera"}) == "st-8"
+    assert setup_keys.camera_id({"instrume": "SBIG ST-8"}) == "st-8"
     assert setup_keys.camera_id({}) == "unknown"
     assert setup_keys.telescope_id(qhy) == "CDK20"
     assert setup_keys.telescope_id({"focallen": 3454.0}) == "f3454"
@@ -184,3 +185,45 @@ def test_saturated_and_name_hints():
                            "exptime": 20.0}, stars)[0] == SPECTROSCOPY
     assert classify_frame({"file_name": "M57-0001_V_60s.fit", "exptime": 60.0},
                           stars)[0] == LIGHT
+
+
+def _cosmic_rays(data, n=25):
+    """Sharp multi-pixel hits: light in the eight neighbours, none at 2 px."""
+    for _ in range(n):
+        y, x = RNG.integers(20, SHAPE[0] - 20), RNG.integers(20, SHAPE[1] - 20)
+        data[y, x] += 2000.0
+        data[y - 1:y + 2, x - 1:x + 2] += 600.0
+    return data
+
+
+def test_dark_with_cosmic_rays_stays_a_dark(tmp_path):
+    """SBIG ST-8 darks of 100-400 s: 11-38 cosmic rays counted as stars made
+    them lights (BACHES night 2022-01-17)."""
+    data = _cosmic_rays(_dark())
+    n, n_extended = star_counts(data)
+    assert n >= 10 and n_extended <= 2
+    assert star_counts(_light())[1] >= 30
+    stats = frame_statistics(_write(tmp_path / "d.fit", data))
+    kind, _conf, note = classify_frame({"imagetyp": "Dark Frame", "exptime": 100.0}, stats)
+    assert kind == DARK and "extended" in note
+    #   without a header type the sources still count (no type to trust)
+    assert classify_frame({"exptime": 100.0}, stats)[0] == LIGHT
+    #   a star field labelled dark is still a light
+    stars = frame_statistics(_write(tmp_path / "l.fit", _light()))
+    assert classify_frame({"imagetyp": "Dark Frame", "exptime": 100.0}, stars)[0] == LIGHT
+
+
+@pytest.mark.parametrize("name", ["ZWO CCD ASI2600MC Pro(2600)", "ZWO ASI2600MC Pro",
+                                  "ASI2600MC Pro", "asi2600"])
+def test_camera_spellings_give_one_id(name):
+    assert setup_keys.camera_id({"instrume": name}) == "asi2600"
+
+
+def test_archive_camera_name_as_fallback():
+    #   generic driver name of unknown geometry: the archive's canonical name
+    row = {"instrume": "ASI Camera (1)", "naxis1": 100, "naxis2": 100,
+           "instrument_normalized": "ZWO ASI294MM Pro"}
+    assert setup_keys.camera_id(row) == "asi294mm"
+    assert setup_keys.camera_id({"instrume": "ZWO CCD ASI294MM Pro"}) == "asi294mm"
+    #   the archive cannot tell either
+    assert setup_keys.camera_id({"instrument_normalized": "QHY 600M or QHY 268M"}) == "unknown"

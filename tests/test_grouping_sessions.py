@@ -224,7 +224,7 @@ def test_target_change_keeps_session_and_camera_change_breaks():
     table, sessions = segment_sessions(manifest_from_rows(rows), orient)
     sid = dict(zip(table["frame_id"], table["session_id"], strict=True))
     assert sid["0"] == sid["1"] == sid["2"]
-    assert sid["3"] != sid["2"] and "sbig-st-8" in sid["3"]
+    assert sid["3"] != sid["2"] and "st-8" in sid["3"]
     # Same orientation after the ST-8 was mounted: still a new session (hard break).
     assert sid["4"] not in {sid["0"], sid["3"]}
 

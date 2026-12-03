@@ -45,6 +45,9 @@ MANIFEST_COLUMNS: tuple[tuple[str, type, object], ...] = (
     ("exptime", float, np.nan),
     # archive classification
     ("instrument_archive", str, ""),
+    #   the archive's canonical camera / filter names (archive fetch only)
+    ("instrument_normalized", str, ""),
+    ("filter_normalized", str, ""),
     ("telescope", str, ""),
     ("exposure_type", str, ""),
     ("exposure_type_ml", str, ""),

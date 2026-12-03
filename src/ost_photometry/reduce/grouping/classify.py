@@ -50,6 +50,10 @@ def spectroscopy_name_hint(*names: object) -> str:
 
 _ARCHIVE_CODES = {"BI": BIAS, "DA": DARK, "FL": FLAT, "LI": LIGHT, "WA": SPECTROSCOPY}
 
+#: Mean level at 2 px from the peak, as a fraction of the peak, above which
+#: a source counts as an extended star (:func:`count_stars`).
+EXTENDED_FRACTION = 0.15
+
 #: Thresholds of the statistics rules (all tunable through ``classify_frames``).
 DEFAULT_THRESHOLDS = {
     "bias_max_exptime": 0.01,  # s
@@ -97,36 +101,54 @@ def _central_crop(data: np.ndarray, max_size: int) -> np.ndarray:
     return data[y0 : y0 + max_size, x0 : x0 + max_size]
 
 
-def count_stars(
+def star_counts(
     data: np.ndarray,
     *,
     detection_sigma: float = 8.0,
     max_size: int = 2048,
     min_ring_fraction: float = 0.15,
-) -> int:
-    """Rough number of extended point sources in the central part of a frame.
+) -> tuple[int, int]:
+    """``(n_stars, n_extended)``: rough number of point sources in the
+    central part of a frame, and how many of them are extended.
 
     Candidates are local maxima of a high-pass image above
     ``detection_sigma`` times the robust noise. A star spreads light into
     its eight neighbours; hot pixels and most cosmics do not. Candidates
     whose neighbour mean is below ``min_ring_fraction`` of the peak are
     therefore rejected, which keeps darks with many hot pixels from being
-    mistaken for light frames.
+    mistaken for light frames. Extended sources still have light at 2 px
+    from the peak (:data:`EXTENDED_FRACTION`): stars with FWHM >~ 2.5 px.
+    Cosmic rays and hot-pixel clusters drop off within 1-2 px (darks of the
+    SBIG ST-8: 11-38 sources, < 5 % of them extended; star fields
+    87-100 %), but so do stars of undersampled frames.
     """
     image = _central_crop(np.nan_to_num(np.asarray(data, dtype=np.float32), nan=0.0), max_size)
     if image.size < 64 * 64:
-        return 0
+        return 0, 0
     highpass = image - uniform_filter(image, size=25)
     noise = 1.4826 * float(np.median(np.abs(highpass - np.median(highpass))))
     if not math.isfinite(noise) or noise <= 0:
-        return 0
+        return 0, 0
     peaks = (highpass == maximum_filter(highpass, size=5)) & (highpass > detection_sigma * noise)
     ring = (uniform_filter(highpass, size=3) * 9.0 - highpass) / 8.0
     stars = peaks & (ring > min_ring_fraction * highpass) & (ring > 2.0 * noise)
     border = 12
     stars[:border] = stars[-border:] = False
     stars[:, :border] = stars[:, -border:] = False
-    return int(np.count_nonzero(stars))
+    yy, xx = np.mgrid[-2:3, -2:3]
+    at_two = (np.hypot(yy, xx) > 1.6) & (np.hypot(yy, xx) < 2.4)
+    positions = np.argwhere(stars)
+    extended = sum(
+        1 for y, x in positions
+        if float(np.mean(highpass[y - 2:y + 3, x - 2:x + 3][at_two]))
+        > EXTENDED_FRACTION * float(highpass[y, x])
+    )
+    return int(len(positions)), int(extended)
+
+
+def count_stars(data: np.ndarray, **kwargs) -> int:
+    """Number of point sources, see :func:`star_counts`."""
+    return star_counts(data, **kwargs)[0]
 
 
 def profile_anisotropy(data: np.ndarray) -> tuple[float, float]:
@@ -163,7 +185,8 @@ def frame_statistics(path: str | Path, *, detection_sigma: float = 8.0) -> dict[
         data = hdul[0].data
     if data is None or np.ndim(data) != 2:
         return {"median": float("nan"), "noise": float("nan"), "fill": float("nan"),
-                "n_stars": 0.0, "anisotropy": float("nan"), "amplitude": float("nan")}
+                "n_stars": 0.0, "n_extended": 0.0, "anisotropy": float("nan"),
+                "amplitude": float("nan")}
     # astropy applies BZERO, so unsigned 16-bit cameras arrive as uint16.
     if np.issubdtype(data.dtype, np.integer):
         saturation = float(np.iinfo(data.dtype).max)
@@ -174,11 +197,13 @@ def frame_statistics(path: str | Path, *, detection_sigma: float = 8.0) -> dict[
     median = float(np.nanmedian(sample))
     noise = 1.4826 * float(np.nanmedian(np.abs(sample - median)))
     ratio, amplitude = profile_anisotropy(data)
+    n_stars, n_extended = star_counts(data, detection_sigma=detection_sigma)
     return {
         "median": median,
         "noise": noise,
         "fill": median / saturation if saturation > 0 else float("nan"),
-        "n_stars": float(count_stars(data, detection_sigma=detection_sigma)),
+        "n_stars": float(n_stars),
+        "n_extended": float(n_extended),
         "anisotropy": ratio,
         "amplitude": amplitude,
     }
@@ -264,6 +289,13 @@ def classify_frame(
     if math.isfinite(fill) and fill >= thresholds["saturated_fill"]:
         # Over-exposed (twilight, dome light): neither a usable light nor a flat.
         return SATURATED, 0.9, f"saturated (median at {fill:.0%} of full scale)"
+    n_extended = int(stats.get("n_extended", n_stars))
+    if (n_stars >= thresholds["light_min_stars"] and claimed in (DARK, BIAS)
+            and n_extended < thresholds["light_min_stars"]):
+        #   a dark / bias by header whose "stars" are sharp: cosmic rays and
+        #   hot pixels (SBIG ST-8 darks: 11-38 of them, 0-1 extended)
+        return claimed, 0.8, (f"{n_stars} sources, {n_extended} extended (cosmic rays / "
+                              f"hot pixels); header type")
     if n_stars >= thresholds["light_min_stars"]:
         bright = math.isfinite(fill) and fill >= thresholds["bright_fill"]
         if bright and FLAT in (claimed, ml_type):
@@ -361,7 +393,7 @@ def classify_frames(
     table["frame_type"] = np.array(types, dtype=str)
     table["type_confidence"] = np.array(confidences, dtype=float)
     table["type_note"] = np.array(notes, dtype=str)
-    for key in ("median", "noise", "fill", "n_stars", "anisotropy", "amplitude"):
+    for key in ("median", "noise", "fill", "n_stars", "n_extended", "anisotropy", "amplitude"):
         table[f"stat_{key}"] = np.array(
             [float(st.get(key, np.nan)) if st else np.nan for st in stats], dtype=float
         )
@@ -391,6 +423,7 @@ __all__ = [
     "classify_frames",
     "compute_frame_statistics",
     "count_stars",
+    "star_counts",
     "frame_statistics",
     "header_frame_type",
     "profile_anisotropy",
