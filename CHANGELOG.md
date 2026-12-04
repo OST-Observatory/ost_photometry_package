@@ -108,6 +108,11 @@ section of this file.
 
 ### Fixed
 
+- **Sensor temperature of ZWO ASIImg frames** (`manifest.asiimg_temperature`):
+  ASIImg writes `CCD-TEMP = 0`; the temperature now comes from the file
+  name (`Light_ASIImg_120sec_Bin1_21.6C_...`), unknown without one. Before,
+  an uncooled frame at 22 °C counted as 0 °C (NGC 7635, 2020-09-15).
+
 - **Darks with cosmic rays taken for lights** (`classify_frame`): a frame
   whose header says dark / bias stays one when its "stars" are sharp (no
   light at 2 px from the peak: cosmic rays, hot-pixel clusters). SBIG ST-8

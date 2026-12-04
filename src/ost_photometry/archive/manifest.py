@@ -12,6 +12,7 @@ without the reduction stack.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -221,9 +222,34 @@ def header_fields(header: Mapping[str, object] | fits.Header) -> dict[str, objec
     }
 
 
+#: Sensor temperature in ASIImg file names
+#: (``Light_ASIImg_120sec_Bin1_21.6C_gain0_...``).
+_ASIIMG_TEMPERATURE = re.compile(r"_(-?\d+(?:\.\d+)?)C_")
+
+
+def asiimg_temperature(header: Mapping[str, object] | fits.Header, file_name: object) -> float | None:
+    """Sensor temperature of a frame written by ZWO's ASIImg, whose header
+    has ``CCD-TEMP = 0`` whatever the temperature: the value from the file
+    name, NaN without one; ``None`` for other software."""
+    software = _to_str(header.get("SWCREATE")).upper()
+    if not software.startswith("ASIIMG"):
+        return None
+    if _to_float(_first(header, ("CCD-TEMP", "CCDTEMP", "TEMPERAT"))) != 0.0:
+        return None
+    match = _ASIIMG_TEMPERATURE.search(_to_str(file_name))
+    return float(match.group(1)) if match else float("nan")
+
+
 def apply_header(row: dict[str, object], header: Mapping[str, object] | fits.Header) -> None:
-    """Merge header fields into a manifest row (archive values are kept)."""
+    """Merge header fields into a manifest row (archive values are kept).
+
+    ZWO's ASIImg writes ``CCD-TEMP = 0``; the sensor temperature then comes
+    from the file name (:func:`asiimg_temperature`).
+    """
     fields = header_fields(header)
+    asiimg = asiimg_temperature(header, row.get("file_name"))
+    if asiimg is not None:
+        fields["ccd_temp"] = asiimg
     header_ra = fields.pop("header_ra")
     header_dec = fields.pop("header_dec")
     for key, value in fields.items():
@@ -315,6 +341,7 @@ __all__ = [
     "ROLE_CONTEXT",
     "ROLE_TARGET",
     "apply_header",
+    "asiimg_temperature",
     "empty_manifest",
     "header_fields",
     "jd_from_date_obs",
