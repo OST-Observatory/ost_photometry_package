@@ -37,29 +37,42 @@ Filter names are normalised (`Halpha` / `H alpha` → `Ha`, `O III` → `OIII`,
 1. Masked pixels get the median of their neighbours; the image is cut to the
    field all filters cover (`crop_to_common_field`); cold / dead pixels are
    replaced (`cosmetic_correction`).
-2. Optional gradient removal per filter (`remove_gradient`): `polynomial`
+2. Optional banding removal per filter (`remove_banding` = `"horizontal"`,
+   `"vertical"` or `"both"`; stripes as displayed): the sky level of every
+   row / column (median of its sky pixels, stars and objects masked,
+   outliers clipped) minus its running median over an eighth of the image
+   height / width is subtracted from the line. Narrow bands go, gradients
+   and large objects stay (`imaging.remove_banding(..., scale=...)` changes
+   the window). Unlike Siril's "Canon Banding Reduction" nothing needs
+   tuning. Lines covered by an object get the level of their neighbours.
+3. Optional gradient removal per filter (`remove_gradient`): `polynomial`
    (default, degree `gradient_degree` = 2, fitted to the sigma-clipped sky of
    a 16-tile grid with stars and the halos of extended objects masked) or
    `background2d` (`gradient_box`; follows smaller structures, but large
    objects end up partly in the model).
-3. Mixing into R / G / B.
-4. Sky neutralisation (default): the sky of every channel is set to zero.
-5. White balance: `star_color_calibration` (median star neutral, isolated
+4. Mixing into R / G / B.
+5. Sky neutralisation (default): the sky of every channel is set to zero.
+6. White balance: `star_color_calibration` (median star neutral, isolated
    unsaturated stars, saturation from `SATLEVEL / EXPTIME`; broadband only) or
    fixed `channel_factors`.
-6. Stretch: `auto` (midtone transfer: black point at sky − `shadows_sigma` σ,
+7. Stretch: `auto` (midtone transfer: black point at sky − `shadows_sigma` σ,
    sky at `target_background`), `asinh` or `linear`; linked or per channel.
-7. LRGB: the stretched luminance replaces the CIELAB lightness;
+8. LRGB: the stretched luminance replaces the CIELAB lightness;
    `saturation` scales the chroma.
 
 The result carries a log (palette, mix, sky levels, factors, stars used,
-stretch parameters, crop); `write_images` stores it as JSON in the TIFF
-description. `sky_colour_spread` measures how much the sky colour varies over
-the field; above 0.08 the log suggests `remove_gradient=True`.
+stretch parameters, crop, `banding` with the removed stripe amplitude per
+filter, `banding_strength` of the directions not corrected, both in units of
+the sky noise); `write_images` stores it as JSON in the TIFF description. `sky_colour_spread` measures how much the sky colour varies over
+the field; above 0.08 the log suggests `remove_gradient=True`, a `banding_strength` above
+0.05 (stripes visible once stretched) `remove_banding`.
 
 ## Limits
 
 No deconvolution, noise or star reduction, no photometric colour calibration
 against catalogues, no rotation to north up. Colour gradients from flats that
 do not match between filters (dust donuts, vignetting) are only partly
-removed: the polynomial follows smooth shapes, not rings.
+removed: the polynomial follows smooth shapes, not rings. Banding removal
+takes whole rows / columns: stripes over only part of the width, and bands
+of a detector rotated against the stack grid (frames of a rotated camera
+reprojected onto it), stay.

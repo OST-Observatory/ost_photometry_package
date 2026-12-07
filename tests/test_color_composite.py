@@ -24,6 +24,7 @@ from ost_photometry.imaging.background import (
     sky_level,
     source_mask,
 )
+from ost_photometry.imaging.banding import banding_strength, remove_banding
 from ost_photometry.imaging.color_calibration import star_white_balance
 from ost_photometry.imaging.composite import common_field
 from ost_photometry.imaging.stretch import apply_stretch, stretch_parameters
@@ -353,3 +354,73 @@ def test_luminance_weight_blends_the_lightness(tmp_path):
     assert full.log["luminance_weight"] == 1.0 and half.log["luminance"] == {"L": 0.5, "RGB": 0.5}
     with pytest.raises(ValueError, match="luminance_weight"):
         compose(stacks, ColorSettings(palette="rgb", luminance="Clear", luminance_weight=2.0))
+
+
+def _banded_scene(rng, *, amplitude=0.3, wide=False):
+    """Stars, a nebula, a vertical gradient (noise 1) plus random row offsets
+    (``amplitude`` x noise) and, with ``wide``, a strong band 6 rows high."""
+    yy, xx = np.indices(SHAPE)
+    nebula = 8.0 * np.exp(-((xx - 200) ** 2 + (yy - 150) ** 2) / (2 * 30.0**2))
+    gradient = 0.01 * yy
+    rows = rng.normal(0, amplitude, SHAPE[0])
+    if wide:
+        rows[100:106] += 3.0
+    clean = _frame(_stars(rng), 1.0, 50.0, rng) + (nebula + gradient).astype(np.float32)
+    return clean + rows[:, None].astype(np.float32), clean, rows
+
+
+def test_remove_banding_keeps_objects_and_gradients():
+    data, clean, rows = _banded_scene(np.random.default_rng(7), wide=True)
+    assert banding_strength(data, "horizontal") > 0.2
+    assert banding_strength(data, "vertical") < 0.03
+    fixed, model = remove_banding(data, direction="horizontal")
+    assert banding_strength(fixed, "horizontal") < 0.03
+    # the model is the row offsets (up to a constant and the noise of the
+    # row medians, ~0.08 here), the strong band too
+    offset = model[:, 0] - rows
+    offset -= np.median(offset)
+    assert np.std(offset) < 0.15 and np.corrcoef(model[:, 0], rows)[0, 1] > 0.95
+    assert np.all(np.abs(offset[100:106]) < 0.3)
+    assert np.all(model == model[:, :1])  # constant along each row
+    residual = fixed - clean
+    residual -= np.median(residual)
+    # nebula, stars and gradient untouched (only the noise of the row medians)
+    assert np.abs(np.median(residual[120:180, 170:230])) < 0.1
+    assert np.abs(np.median(residual[:30]) - np.median(residual[-30:])) < 0.1
+    assert np.std(residual) < 0.15
+
+
+def test_remove_banding_vertical_and_both():
+    data, _clean, _rows = _banded_scene(np.random.default_rng(8))
+    turned = np.ascontiguousarray(np.rot90(data))  # stripes along the columns
+    assert banding_strength(turned, "vertical") > 0.2
+    fixed, _model = remove_banding(turned, direction="vertical")
+    assert banding_strength(fixed, "vertical") < 0.03
+    both = data + np.random.default_rng(9).normal(0, 0.3, SHAPE[1]).astype(np.float32)
+    fixed, model = remove_banding(both, direction="both")
+    assert banding_strength(fixed, "horizontal") < 0.03
+    assert banding_strength(fixed, "vertical") < 0.03
+    assert abs(float(np.mean(model))) < 0.05
+    with pytest.raises(ValueError, match="direction"):
+        remove_banding(data, direction="diagonal")
+
+
+def test_compose_removes_banding_and_hints_at_it(tmp_path):
+    stacks = _write_stacks(tmp_path, ["R", "V", "B"])
+    rng = np.random.default_rng(10)
+    for path in stacks.values():
+        with fits.open(path, mode="update") as hdul:
+            hdul[0].data += rng.normal(0, 0.3, SHAPE[0]).astype(np.float32)[:, None]
+            hdul.flush()
+    plain = compose(stacks, ColorSettings(palette="rgb"))
+    assert plain.log["banding_strength"]["horizontal"] > 0.2
+    assert plain.log["banding_strength"]["vertical"] < 0.05
+    assert "remove_banding='horizontal'" in plain.log["hint"]
+    fixed = compose(stacks, ColorSettings(palette="rgb", remove_banding="horizontal"))
+    assert set(fixed.log["banding"]["removed"]) == {"R", "V", "B"}
+    assert all(v == pytest.approx(0.3, rel=0.3) for v in fixed.log["banding"]["removed"].values())
+    assert "horizontal" not in fixed.log["banding_strength"]
+    assert "banding" not in fixed.log.get("hint", "")
+    # in the stretched image: stripes gone (beyond the noise of the row medians)
+    assert banding_strength(plain.rgb.mean(axis=2), "horizontal") > 0.2
+    assert banding_strength(fixed.rgb.mean(axis=2), "horizontal") < 0.03

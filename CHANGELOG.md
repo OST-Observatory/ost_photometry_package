@@ -13,6 +13,17 @@ section of this file.
 
 ### Added
 
+- **Banding removal for colour images** (`ColorSettings.remove_banding` =
+  `"horizontal"`, `"vertical"` or `"both"`; `imaging.remove_banding`), like
+  Siril's "Canon Banding Reduction" but without `amount` / `sigma` to tune:
+  per filter, before the gradient removal, the sky level of every row /
+  column (stars and objects masked, outliers clipped) minus its running
+  median over an eighth of the image is subtracted, so gradients and large
+  objects stay. Without the option the log reports the banding strength
+  per direction (`banding_strength`, in units of the sky noise) and above
+  0.05 the hint names the setting. QHY600 stacks of PN ARO 121: 0.08 →
+  0; 1.5 s per bin-2 stack, about 10 s for a 61-Mpx image.
+
 - **Stacks on moving objects** (planets, Moon, minor planets, comets;
   `reduce.registration.moving_object`): besides the stack on the stars a
   second stack on the object, `stacks/<target>/on_object/` in the archive

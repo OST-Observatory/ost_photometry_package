@@ -3,8 +3,9 @@
 Order of the steps (each optional except mixing and stretching):
 
 1. crop to the field all filters cover, replacement of isolated cold
-   pixels (``cosmetic_correction``), gradient removal per filter
-   (``remove_gradient``),
+   pixels (``cosmetic_correction``), banding removal per filter
+   (``remove_banding``: horizontal / vertical stripes, Siril "Canon
+   Banding Reduction"), gradient removal per filter (``remove_gradient``),
 2. mixing of the filters into R / G / B (and the luminance),
 3. background neutralisation (default): the sky is zero in every channel,
 4. white balance: star-based (``star_color_calibration``, broadband only)
@@ -37,6 +38,7 @@ from .background import (
     remove_gradient,
     sky_level,
 )
+from .banding import BANDING_HINT_LEVEL, banding_strength, line_noise, remove_banding
 from .color_calibration import star_white_balance
 from .filters import canonical_filter
 from .palettes import CHANNELS, Palette, resolve_palette
@@ -57,6 +59,9 @@ class ColorSettings:
     neutralize_background: bool = True
     crop_to_common_field: bool = True
     cosmetic_correction: bool = True
+    #: Stripes to remove: ``"horizontal"`` (along the rows, as displayed),
+    #: ``"vertical"``, ``"both"`` or ``None`` (off); see :mod:`.banding`
+    remove_banding: str | None = None
     remove_gradient: bool = False
     gradient_method: str = "polynomial"
     gradient_degree: int = 2
@@ -231,6 +236,28 @@ def compose(stacks: Mapping[str, str | Path], settings: ColorSettings | None = N
         fixed = {k: cosmetic_correction(v) for k, v in data.items()}
         data = {k: v for k, (v, _n) in fixed.items()}
         log["cold_pixels_replaced"] = {k: n for k, (_v, n) in fixed.items()}
+    hints = []
+    if settings.remove_banding:
+        removed = {}
+        for k, v in data.items():
+            noise = line_noise(v)
+            data[k], model = remove_banding(v, direction=settings.remove_banding)
+            removed[k] = round(float(np.std(model)) / noise, 3)
+        # amplitude of the subtracted stripes in units of the sky noise
+        log["banding"] = {"direction": settings.remove_banding, "removed": removed}
+    corrected = {"horizontal": ("horizontal", "both"), "vertical": ("vertical", "both")}
+    visible = {
+        line: max(banding_strength(v, line) for v in data.values())
+        for line, done in corrected.items() if settings.remove_banding not in done
+    }
+    if visible:
+        log["banding_strength"] = {line: round(v, 3) for line, v in visible.items()}
+    strong = [line for line, v in visible.items() if v > BANDING_HINT_LEVEL]
+    if strong:
+        direction = strong[0] if len(strong) == 1 else "both"
+        hints.append(f"{' and '.join(strong)} banding of "
+                     f"{max(visible[k] for k in strong):.2f} x the sky noise; "
+                     f"remove_banding={direction!r} removes it")
     if settings.remove_gradient:
         data = {k: remove_gradient(v, method=settings.gradient_method,
                                    degree=settings.gradient_degree,
@@ -312,8 +339,10 @@ def compose(stacks: Mapping[str, str | Path], settings: ColorSettings | None = N
     spread = sky_colour_spread(image)
     log["sky_colour_spread"] = round(spread, 3)
     if spread > 0.08 and not settings.remove_gradient:
-        log["hint"] = (f"the sky colour varies by {spread:.2f} across the field; "
-                       "remove_gradient=True usually fixes such colour gradients")
+        hints.append(f"the sky colour varies by {spread:.2f} across the field; "
+                     "remove_gradient=True usually fixes such colour gradients")
+    if hints:
+        log["hint"] = "; ".join(hints)
     first = channels[next(iter(palette.filters()))].header
     return ColorResult(image, palette, first, log)
 
