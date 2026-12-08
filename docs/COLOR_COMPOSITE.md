@@ -35,16 +35,20 @@ Filter names are normalised (`Halpha` / `H alpha` → `Ha`, `O III` → `OIII`,
 ## Processing order (`ColorSettings`)
 
 1. Masked pixels get the median of their neighbours; the image is cut to the
-   field all filters cover (`crop_to_common_field`); cold / dead pixels are
-   replaced (`cosmetic_correction`).
+   field all filters cover (`crop_to_common_field`; with an `UNCERT`
+   extension pixels with more than twice the median uncertainty, i.e. fewer
+   than about a quarter of the frames, count as not covered); cold / dead
+   pixels are replaced (`cosmetic_correction`).
 2. Optional banding removal per filter (`remove_banding` = `"horizontal"`,
    `"vertical"` or `"both"`; stripes as displayed): the sky level of every
    row / column (median of its sky pixels, stars and objects masked,
-   outliers clipped) minus its running median over an eighth of the image
-   height / width is subtracted from the line. Narrow bands go, gradients
-   and large objects stay (`imaging.remove_banding(..., scale=...)` changes
-   the window). Unlike Siril's "Canon Banding Reduction" nothing needs
-   tuning. Lines covered by an object get the level of their neighbours.
+   outliers clipped, the sky profile of the other direction subtracted
+   first) minus a robust polynomial of `gradient_degree` along the profile
+   is subtracted from the line. Bands of any width go, from single rows to
+   column bands hundreds of pixels wide; the smooth gradient stays for
+   `remove_gradient`, objects are masked. Unlike Siril's "Canon Banding
+   Reduction" nothing needs tuning. Lines covered by an object get the
+   level of their neighbours.
 3. Optional gradient removal per filter (`remove_gradient`): `polynomial`
    (default, degree `gradient_degree` = 2, fitted to the sigma-clipped sky of
    a 16-tile grid with stars and the halos of extended objects masked) or
@@ -62,10 +66,23 @@ Filter names are normalised (`Halpha` / `H alpha` → `Ha`, `O III` → `OIII`,
 
 The result carries a log (palette, mix, sky levels, factors, stars used,
 stretch parameters, crop, `banding` with the removed stripe amplitude per
-filter, `banding_strength` of the directions not corrected, both in units of
-the sky noise); `write_images` stores it as JSON in the TIFF description. `sky_colour_spread` measures how much the sky colour varies over
-the field; above 0.08 the log suggests `remove_gradient=True`, a `banding_strength` above
-0.05 (stripes visible once stretched) `remove_banding`.
+filter, `banding_strength` of the directions not corrected); `write_images`
+stores it as JSON in the TIFF description. `sky_colour_spread` measures how
+much the sky colour varies over the field; above 0.08 the log suggests
+`remove_gradient=True`.
+
+`banding_strength` compares the banding profiles of three parts of every
+line (left / middle / right for rows): only stripes running through the
+whole line correlate, the noise of the line medians and structure in one
+part (blotches, objects) drop out. `fine` (narrower than about a dozen
+lines) and `broad` are amplitudes in units of the sky noise, `coherence` the
+smallest correlation of the broad profiles of two parts. The log suggests
+`remove_banding` for `fine` above 0.04 and for `broad` above 0.06 with a
+`coherence` of at least 0.5 (stripes visible once stretched; broad bands of
+different filters show as colour bands). The projection of a ring or
+blotch of the flats onto the columns can be as strong as a band but changes
+along them (low coherence): correcting it in 1-D leaves light / dark
+stripes where the ring is not, so there is no suggestion then.
 
 ## Limits
 
@@ -75,4 +92,5 @@ do not match between filters (dust donuts, vignetting) are only partly
 removed: the polynomial follows smooth shapes, not rings. Banding removal
 takes whole rows / columns: stripes over only part of the width, and bands
 of a detector rotated against the stack grid (frames of a rotated camera
-reprojected onto it), stay.
+reprojected onto it), stay; rings and blotches of the flats are 2-D and
+only partly projected into it (see `coherence` above).

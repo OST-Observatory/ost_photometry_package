@@ -17,12 +17,23 @@ section of this file.
   `"horizontal"`, `"vertical"` or `"both"`; `imaging.remove_banding`), like
   Siril's "Canon Banding Reduction" but without `amount` / `sigma` to tune:
   per filter, before the gradient removal, the sky level of every row /
-  column (stars and objects masked, outliers clipped) minus its running
-  median over an eighth of the image is subtracted, so gradients and large
-  objects stay. Without the option the log reports the banding strength
-  per direction (`banding_strength`, in units of the sky noise) and above
-  0.05 the hint names the setting. QHY600 stacks of PN ARO 121: 0.08 →
-  0; 1.5 s per bin-2 stack, about 10 s for a 61-Mpx image.
+  column (stars and objects masked, outliers clipped, the profile of the
+  other direction subtracted first) minus a robust polynomial of
+  `gradient_degree` is subtracted. Bands of any width go (Uranus 2021,
+  QHY600: column bands hundreds of pixels wide, a colour in every filter),
+  the smooth gradient stays for `remove_gradient`. Without the option the
+  log reports the banding strength per direction (`banding_strength`:
+  `fine` and `broad` stripe amplitude in units of the sky noise and the
+  `coherence` of the broad bands along the lines) and the hint names the
+  setting for fine stripes above 0.04 and broad bands above 0.06 that are
+  the same along the whole lines (the projection of a flat ring is not, and
+  a 1-D correction of it would leave stripes). 1.5–3 s per bin-2 stack.
+
+- **Crop of poorly covered edges** (`crop_to_common_field`): with an
+  `UNCERT` extension, pixels with more than twice the median uncertainty
+  (fewer than about a quarter of the frames, edges of a drifting series)
+  count as outside, like masked ones. Uranus 2021: the noisy strips of 83
+  rows and 62 columns along two edges are gone.
 
 - **Stacks on moving objects** (planets, Moon, minor planets, comets;
   `reduce.registration.moving_object`): besides the stack on the stars a

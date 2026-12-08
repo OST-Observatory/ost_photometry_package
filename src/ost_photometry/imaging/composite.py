@@ -38,7 +38,7 @@ from .background import (
     remove_gradient,
     sky_level,
 )
-from .banding import BANDING_HINT_LEVEL, banding_strength, line_noise, remove_banding
+from .banding import banding_strengths, line_noise, remove_banding, visible_banding
 from .color_calibration import star_white_balance
 from .filters import canonical_filter
 from .palettes import CHANNELS, Palette, resolve_palette
@@ -99,13 +99,31 @@ class _Channel:
     valid: np.ndarray
 
 
+#: Pixels whose uncertainty (``UNCERT``) exceeds this multiple of the median
+#: are poorly covered (fewer than about a quarter of the frames: edges of a
+#: dithered or drifting series) and count as outside for the crop.
+_POOR_COVERAGE_FACTOR = 2.0
+
+
+def _poorly_covered(uncert: np.ndarray, bad: np.ndarray) -> np.ndarray:
+    values = np.asarray(uncert, dtype=np.float32)
+    good = np.isfinite(values) & ~bad & (values > 0)
+    if not good.any():
+        return np.zeros(values.shape, dtype=bool)
+    sample = values[good][:: max(1, int(good.sum()) // 1_000_000)]
+    with np.errstate(invalid="ignore"):
+        return values > _POOR_COVERAGE_FACTOR * float(np.median(sample))
+
+
 def load_channels(stacks: Mapping[str, str | Path]) -> dict[str, _Channel]:
     """Read the stacks (``{filter: path}``) keyed by canonical filter name.
 
     Masked pixels (defects, rejected in every frame) get the median of their
     neighbours; what remains (outside the field of the frames) gets the sky
     level. ``valid`` keeps the original coverage for the crop to the common
-    field. All stacks must share one grid.
+    field; with an ``UNCERT`` extension, pixels of a poor coverage (more than
+    twice the median uncertainty) count as not covered. All stacks must
+    share one grid.
     """
     out: dict[str, _Channel] = {}
     shape = None
@@ -114,10 +132,14 @@ def load_channels(stacks: Mapping[str, str | Path]) -> dict[str, _Channel]:
             data = np.asarray(hdul[0].data, dtype=np.float32)
             header = hdul[0].header.copy()
             mask = np.asarray(hdul["MASK"].data, dtype=bool) if "MASK" in hdul else None
+            uncert = np.asarray(hdul["UNCERT"].data) if "UNCERT" in hdul else None
         bad = ~np.isfinite(data)
         if mask is not None and mask.shape == data.shape:
             bad |= mask
         valid = ~bad
+        if uncert is not None and uncert.shape == data.shape:
+            valid &= ~_poorly_covered(uncert, bad)
+            del uncert
         if bad.any():
             data = np.asarray(fill_masked_pixels(data, bad, fit_sources=False), dtype=np.float32)
             rest = ~np.isfinite(data)
@@ -241,22 +263,25 @@ def compose(stacks: Mapping[str, str | Path], settings: ColorSettings | None = N
         removed = {}
         for k, v in data.items():
             noise = line_noise(v)
-            data[k], model = remove_banding(v, direction=settings.remove_banding)
+            data[k], model = remove_banding(v, direction=settings.remove_banding,
+                                            degree=settings.gradient_degree)
             removed[k] = round(float(np.std(model)) / noise, 3)
         # amplitude of the subtracted stripes in units of the sky noise
         log["banding"] = {"direction": settings.remove_banding, "removed": removed}
     corrected = {"horizontal": ("horizontal", "both"), "vertical": ("vertical", "both")}
-    visible = {
-        line: max(banding_strength(v, line) for v in data.values())
-        for line, done in corrected.items() if settings.remove_banding not in done
-    }
+    visible = banding_strengths(
+        data, [line for line, done in corrected.items() if settings.remove_banding not in done],
+        settings.gradient_degree)
     if visible:
-        log["banding_strength"] = {line: round(v, 3) for line, v in visible.items()}
-    strong = [line for line, v in visible.items() if v > BANDING_HINT_LEVEL]
+        log["banding_strength"] = {line: {k: round(v, 3) for k, v in scales.items()}
+                                   for line, scales in visible.items()}
+    strong = {line: [f"{scale} {scales[scale]:.2f}" for scale in visible_banding(scales)]
+              for line, scales in visible.items()}
+    strong = {line: found for line, found in strong.items() if found}
     if strong:
-        direction = strong[0] if len(strong) == 1 else "both"
-        hints.append(f"{' and '.join(strong)} banding of "
-                     f"{max(visible[k] for k in strong):.2f} x the sky noise; "
+        direction = next(iter(strong)) if len(strong) == 1 else "both"
+        found = "; ".join(f"{line} {', '.join(v)}" for line, v in strong.items())
+        hints.append(f"banding ({found} x the sky noise); "
                      f"remove_banding={direction!r} removes it")
     if settings.remove_gradient:
         data = {k: remove_gradient(v, method=settings.gradient_method,

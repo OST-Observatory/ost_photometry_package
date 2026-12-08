@@ -24,7 +24,7 @@ from ost_photometry.imaging.background import (
     sky_level,
     source_mask,
 )
-from ost_photometry.imaging.banding import banding_strength, remove_banding
+from ost_photometry.imaging.banding import banding_strength, remove_banding, visible_banding
 from ost_photometry.imaging.color_calibration import star_white_balance
 from ost_photometry.imaging.composite import common_field
 from ost_photometry.imaging.stretch import apply_stretch, stretch_parameters
@@ -371,10 +371,10 @@ def _banded_scene(rng, *, amplitude=0.3, wide=False):
 
 def test_remove_banding_keeps_objects_and_gradients():
     data, clean, rows = _banded_scene(np.random.default_rng(7), wide=True)
-    assert banding_strength(data, "horizontal") > 0.2
-    assert banding_strength(data, "vertical") < 0.03
+    assert banding_strength(data, "horizontal")["fine"] > 0.2
+    assert banding_strength(data, "vertical")["fine"] < 0.03
     fixed, model = remove_banding(data, direction="horizontal")
-    assert banding_strength(fixed, "horizontal") < 0.03
+    assert banding_strength(fixed, "horizontal")["fine"] < 0.03
     # the model is the row offsets (up to a constant and the noise of the
     # row medians, ~0.08 here), the strong band too
     offset = model[:, 0] - rows
@@ -393,13 +393,13 @@ def test_remove_banding_keeps_objects_and_gradients():
 def test_remove_banding_vertical_and_both():
     data, _clean, _rows = _banded_scene(np.random.default_rng(8))
     turned = np.ascontiguousarray(np.rot90(data))  # stripes along the columns
-    assert banding_strength(turned, "vertical") > 0.2
+    assert banding_strength(turned, "vertical")["fine"] > 0.2
     fixed, _model = remove_banding(turned, direction="vertical")
-    assert banding_strength(fixed, "vertical") < 0.03
+    assert banding_strength(fixed, "vertical")["fine"] < 0.03
     both = data + np.random.default_rng(9).normal(0, 0.3, SHAPE[1]).astype(np.float32)
     fixed, model = remove_banding(both, direction="both")
-    assert banding_strength(fixed, "horizontal") < 0.03
-    assert banding_strength(fixed, "vertical") < 0.03
+    assert banding_strength(fixed, "horizontal")["fine"] < 0.03
+    assert banding_strength(fixed, "vertical")["fine"] < 0.03
     assert abs(float(np.mean(model))) < 0.05
     with pytest.raises(ValueError, match="direction"):
         remove_banding(data, direction="diagonal")
@@ -413,8 +413,8 @@ def test_compose_removes_banding_and_hints_at_it(tmp_path):
             hdul[0].data += rng.normal(0, 0.3, SHAPE[0]).astype(np.float32)[:, None]
             hdul.flush()
     plain = compose(stacks, ColorSettings(palette="rgb"))
-    assert plain.log["banding_strength"]["horizontal"] > 0.2
-    assert plain.log["banding_strength"]["vertical"] < 0.05
+    assert plain.log["banding_strength"]["horizontal"]["fine"] > 0.2
+    assert max(plain.log["banding_strength"]["vertical"].values()) < 0.04
     assert "remove_banding='horizontal'" in plain.log["hint"]
     fixed = compose(stacks, ColorSettings(palette="rgb", remove_banding="horizontal"))
     assert set(fixed.log["banding"]["removed"]) == {"R", "V", "B"}
@@ -422,5 +422,64 @@ def test_compose_removes_banding_and_hints_at_it(tmp_path):
     assert "horizontal" not in fixed.log["banding_strength"]
     assert "banding" not in fixed.log.get("hint", "")
     # in the stretched image: stripes gone (beyond the noise of the row medians)
-    assert banding_strength(plain.rgb.mean(axis=2), "horizontal") > 0.2
-    assert banding_strength(fixed.rgb.mean(axis=2), "horizontal") < 0.03
+    assert banding_strength(plain.rgb.mean(axis=2), "horizontal")["fine"] > 0.2
+    assert banding_strength(fixed.rgb.mean(axis=2), "horizontal")["fine"] < 0.03
+
+
+def test_remove_banding_takes_wide_bands_and_keeps_the_gradient():
+    rng = np.random.default_rng(11)
+    yy, xx = np.indices(SHAPE)
+    gradient = (0.01 * xx + 2e-5 * (xx - 200.0) ** 2).astype(np.float32)
+    wide = 1.2 * np.exp(-((xx - 250.0) ** 2) / (2 * 25.0**2))  # band ~60 columns wide
+    clean = _frame(_stars(rng), 1.0, 50.0, rng) + gradient
+    banded = clean + wide.astype(np.float32)
+    strength = banding_strength(banded, "vertical")
+    assert strength["broad"] > 0.2 and strength["fine"] < 0.03
+    assert strength["coherence"] > 0.8 and visible_banding(strength) == ["broad"]
+    fixed, model = remove_banding(banded, direction="vertical")
+    assert banding_strength(fixed, "vertical")["broad"] < 0.05
+    # per 20 columns (a single column carries the noise of its median, 0.07)
+    residual = (fixed - clean).mean(axis=0).reshape(-1, 20).mean(axis=1)
+    residual -= np.median(residual)
+    assert np.abs(residual).max() < 0.08  # band (1.2) gone, parabola along x kept
+    assert np.abs(np.median(model[:, 240:260]) - np.median(model[:, 20:60])) > 1.0
+
+
+def test_banding_strength_counts_only_stripes_through_the_whole_line():
+    rng = np.random.default_rng(12)
+    clean = _frame(_stars(rng), 1.0, 50.0, rng)
+    yy, xx = np.indices(SHAPE)
+    blotch = (1.5 * np.exp(-((xx - 80.0) ** 2 + (yy - 150.0) ** 2) / (2 * 40.0**2)))
+    one_sided = clean + blotch.astype(np.float32)  # left half only, not a stripe
+    assert max(banding_strength(one_sided, "horizontal").values()) < 0.03
+    striped = clean + rng.normal(0, 0.1, SHAPE[0]).astype(np.float32)[:, None]
+    assert banding_strength(striped, "horizontal")["fine"] == pytest.approx(0.1, abs=0.03)
+    assert banding_strength(clean, "horizontal")["fine"] < 0.03
+
+
+def test_crop_drops_poorly_covered_edges(tmp_path):
+    stacks = _write_stacks(tmp_path, ["R", "V", "B"])
+    for path in stacks.values():
+        with fits.open(path, mode="update") as hdul:
+            uncert = np.full(SHAPE, 0.1, dtype=np.float32)
+            uncert[:, -12:] = 0.5  # last columns: a few frames only
+            uncert[:8] = 0.45
+            uncert[150, 200] = 5.0  # bright star: not an edge
+            hdul.append(fits.ImageHDU(uncert, name="UNCERT"))
+            hdul.flush()
+    result = compose(stacks, ColorSettings(palette="rgb"))
+    assert result.log["crop"] == {"rows": [8, SHAPE[0]], "columns": [0, SHAPE[1] - 12]}
+    assert result.rgb.shape == (SHAPE[0] - 8, SHAPE[1] - 12, 3)
+
+
+def test_a_flat_ring_is_not_broad_banding():
+    """The column projection of a ring (flat residual) is as large as a
+    band, but changes along the columns: no hint to correct it in 1-D."""
+    rng = np.random.default_rng(13)
+    yy, xx = np.indices(SHAPE)
+    radius = np.hypot(xx - 200.0, yy - 150.0)
+    ring = -1.0 * np.exp(-((radius - 120.0) ** 2) / (2 * 15.0**2))
+    data = _frame(_stars(rng), 1.0, 50.0, rng) + ring.astype(np.float32)
+    strength = banding_strength(data, "vertical")
+    assert strength["coherence"] < 0.5
+    assert "broad" not in visible_banding(strength)
