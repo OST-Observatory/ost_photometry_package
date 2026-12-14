@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from astropy.stats import SigmaClip, sigma_clipped_stats
@@ -157,6 +157,35 @@ class GradientFit:
     amplitude: float = 0.0
     #: Why there is no model
     reason: str | None = None
+    #: Fitted function (normalised coordinates, values in ``_unit``),
+    #: coordinate scale, image shape and the subtracted median
+    _predict: object = field(default=None, repr=False)
+    _unit: float = field(default=1.0, repr=False)
+    _scale: float = field(default=1.0, repr=False)
+    _shape: tuple[int, int] = field(default=(0, 0), repr=False)
+    _median: float = field(default=0.0, repr=False)
+
+    def evaluate_grid(self, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+        """Model (minus its median, as :attr:`model`) on the grid of pixel
+        coordinates ``rows`` x ``cols`` of the fitted image (any real values,
+        e.g. the pixel centres of an unbinned image in binned units).
+        Polynomials are evaluated row by column without a point list."""
+        rows = np.asarray(rows, dtype=float)
+        cols = np.asarray(cols, dtype=float)
+        if self.degree == 0 or self._predict is None:
+            if self.degree == 0:
+                return np.zeros((rows.size, cols.size), dtype=np.float32)
+            raise ValueError(f"no model to evaluate ({self.method}, {self.reason})")
+        h, w = self._shape
+        yn = (rows - 0.5 * h) / self._scale
+        xn = (cols - 0.5 * w) / self._scale
+        if isinstance(self._predict, _Polynomial):
+            values = self._predict.grid(yn, xn)
+        else:
+            yy, xx = np.meshgrid(yn, xn, indexing="ij")
+            values = np.asarray(self._predict(np.column_stack([yy.ravel(), xx.ravel()])))
+            values = values.reshape(rows.size, cols.size)
+        return (values * self._unit - self._median).astype(np.float32)
 
     @property
     def sky_fraction(self) -> float:
@@ -206,12 +235,32 @@ def _poly_terms(y: np.ndarray, x: np.ndarray, degree: int) -> np.ndarray:
                     axis=-1)
 
 
+class _Polynomial:
+    """2-D polynomial (coefficients in the order of :func:`_poly_terms`)."""
+
+    def __init__(self, coeffs: np.ndarray, degree: int):
+        self.coeffs, self.degree = coeffs, degree
+
+    def __call__(self, points: np.ndarray) -> np.ndarray:
+        return _poly_terms(points[:, 0], points[:, 1], self.degree) @ self.coeffs
+
+    def grid(self, y: np.ndarray, x: np.ndarray) -> np.ndarray:
+        """Values on the grid ``y`` x ``x`` (one image of memory)."""
+        out = np.zeros((y.size, x.size))
+        k = 0
+        for i in range(self.degree + 1):
+            for j in range(self.degree + 1 - i):
+                out += np.multiply.outer(self.coeffs[k] * y**j, x**i)
+                k += 1
+        return out
+
+
 def _poly_candidate(degree: int):
     """Least-squares polynomial of ``degree``: ``fit(points, values) -> predict``."""
     def fit(points: np.ndarray, values: np.ndarray):
         coeffs, *_ = np.linalg.lstsq(_poly_terms(points[:, 0], points[:, 1], degree), values,
                                      rcond=None)
-        return lambda p: _poly_terms(p[:, 0], p[:, 1], degree) @ coeffs
+        return _Polynomial(coeffs, degree)
     fit.n_params = (degree + 1) * (degree + 2) // 2
     return fit
 
@@ -323,7 +372,9 @@ def _fit_tiles(values: np.ndarray, mask: np.ndarray, method: str, degree: int | 
         fit.model = np.zeros(values.shape, dtype=np.float32)
         return fit
     model = _evaluate(predict, values.shape, scale) * np.float32(unit)
-    fit.model = model - np.float32(np.median(model))
+    fit._predict, fit._unit, fit._scale, fit._shape = predict, unit, scale, (h, w)
+    fit._median = float(np.median(model))
+    fit.model = model - np.float32(fit._median)
     return fit
 
 

@@ -283,13 +283,17 @@ def stack_filter_images(
     new_target_name: str | None,
     weights: Sequence[float] | np.ndarray | None = None,
     stack_meta: Mapping[str, object] | None = None,
+    background: str = "gradient",
 ) -> str:
     """Combine images for one filter and write the stacked file.
 
     ``weights`` are per-image (1-D, same order as ``images_to_combine``);
     see :func:`prepare_stack_weights`. ``stack_meta`` fields are written as
     header keywords (:data:`STACK_META_KEYWORDS`). ``N-IMAGES`` is the
-    number of images actually combined.
+    number of images actually combined. ``background``: matching of the
+    frames' sky before combining, ``"gradient"`` (level and large-scale
+    shape), ``"level"`` or ``"none"`` (``match_background`` of
+    :func:`~ost_photometry.reduce.weighted_combine.combine_images`).
     """
     out_path = Path(out_path)
     weight_array = prepare_stack_weights(
@@ -307,8 +311,8 @@ def stack_filter_images(
     #   σ of the stack propagated from the frames' UNCERT (one frame: its σ;
     #   median: the median's larger variance), not their scatter. Frames are
     #   brought to a common flux level first (scale), then to a common sky
-    #   (match_background), and clipped against their own σ plus a tolerance
-    #   for seeing differences (snoise × local star peak).
+    #   and sky gradient (match_background), and clipped against their own σ
+    #   plus a tolerance for seeing differences (snoise × local star peak).
     combined_image = combine_images(
         images_to_combine,
         method=stacking_method,
@@ -317,7 +321,7 @@ def stack_filter_images(
         sigma_clip=True,
         sigma_clip_low_thresh=5,
         sigma_clip_high_thresh=5,
-        match_background=True,
+        match_background=background,
         clip_snoise=scales.snoise if (scales is not None and with_sigma) else None,
         clip_snoise_radius=int(np.ceil(2.0 * scales.fwhm_max)) if scales is not None else 0,
         dtype=dtype,
@@ -426,6 +430,7 @@ def stack_image(
     stack_weighting: str = "none",
     quality_table: Table | None = None,
     keep_input_frames: bool = False,
+    stack_background: str = "gradient",
 ) -> None:
     """
     Combine images
@@ -477,6 +482,11 @@ def stack_image(
     keep_input_frames
         Keep the aligned input frames after stacking (also implied by
         ``debug``). Default is ``False``.
+
+    stack_background
+        Sky matching of the frames before combining: ``gradient`` (level
+        and large-scale shape), ``level`` or ``none``; see
+        :func:`stack_filter_images`. Default is ``gradient``.
     """
     terminal_output.print_to_terminal("Stack light images...", indent=2)
     if stack_weighting not in SUPPORTED_STACK_WEIGHTING:
@@ -535,7 +545,7 @@ def stack_image(
         executor.schedule(
             stack_filter_images,
             args=(images_to_combine, stacking_method, dtype, filter_, out_path, new_target_name),
-            kwargs={"weights": weights, "stack_meta": meta},
+            kwargs={"weights": weights, "stack_meta": meta, "background": stack_background},
         )
 
     if executor.err is not None:

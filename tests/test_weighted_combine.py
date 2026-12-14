@@ -94,7 +94,7 @@ def test_stack_filter_images_weighted_is_unbiased(tmp_path):
     # the stack matches the frames' sky levels first (match_background)
     from ost_photometry.reduce.weighted_combine import _frame_pass
 
-    offsets, _sky, _peak = _frame_pass(paths, np.ones(len(paths)), np.asarray(WEIGHTS, float), None,
+    offsets, _sky, _peak, _gradients = _frame_pass(paths, np.ones(len(paths)), np.asarray(WEIGHTS, float), None,
                                        data.shape[1:], match_background=True, peak_radius=None)
     valid = np.ma.masked_array(data + offsets[:, None, None], mask)
     lo, hi = valid.min(axis=0).filled(np.nan), valid.max(axis=0).filled(np.nan)
@@ -102,6 +102,8 @@ def test_stack_filter_images_weighted_is_unbiased(tmp_path):
     assert np.all((stacked[ok] >= lo[ok] - 1e-4) & (stacked[ok] <= hi[ok] + 1e-4))
     # Rows / columns masked in one frame are not darker than the rest.
     assert abs(np.nanmedian(stacked[5]) - np.nanmedian(stacked[10])) < 0.3
+    # default "gradient": 20 x 30 pixel frames are too small for a fit
+    assert fits.getheader(tmp_path / name)["BGMATCH"] == "level"
 
 
 @pytest.mark.xfail(
@@ -238,3 +240,72 @@ def test_stack_keeps_the_wcs_of_the_frames(tmp_path):
     stacked = WCS(fits.getheader(tmp_path / "stack.fit"))
     assert stacked.has_celestial
     assert np.allclose(stacked.wcs.crval, [359.3, 56.7])
+
+
+def _gradient_frames(seed=9, n=12, shape=(240, 320)):
+    """Frames with the same stars, nebula and common gradient, each with its
+    own sky gradient (moon, twilight) of a few σ; a band masked in a third
+    of them (satellite trail, border after the alignment)."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.indices(shape)
+    scene = 3.0 * np.exp(-((xx - 160) ** 2 + (yy - 120) ** 2) / (2 * 40.0**2))
+    for _ in range(25):
+        x, y = rng.uniform(10, shape[1] - 10), rng.uniform(10, shape[0] - 10)
+        scene += rng.uniform(50, 500) * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 1.8**2))
+    common = 0.004 * xx
+    frames, own = [], []
+    for k in range(n):
+        gx, gy, q = rng.normal(0, 0.02, 3)
+        gradient = gx * (xx - 160) + gy * (yy - 120) + q * 3e-4 * ((xx - 160) ** 2)
+        own.append(gradient)
+        data = 20.0 + scene + common + gradient + rng.normal(0, 1.0, shape)
+        mask = np.zeros(shape, dtype=bool)
+        if k % 3 == 0:
+            mask[100:140, :] = True
+        frames.append(CCDData(data, unit="electron/s", mask=mask,
+                              uncertainty=StdDevUncertainty(np.ones(shape))))
+    return frames, scene, common, np.mean(own, axis=0)
+
+
+@pytest.mark.parametrize("method", ["average", "median"])
+def test_match_background_gradient_removes_the_patchwork(method):
+    from ost_photometry.reduce.weighted_combine import combine_images
+
+    frames, scene, common, mean_own = _gradient_frames()
+    kwargs = dict(method=method, sigma_clip_low_thresh=5, sigma_clip_high_thresh=5)
+    level = combine_images(frames, match_background="level", **kwargs)
+    matched = combine_images(frames, match_background="gradient", **kwargs)
+    assert matched.meta["BGMATCH"] == "gradient" and matched.meta["BGGRADN"] >= 10
+
+    def sky_error(stack):
+        # stack minus what it should be: scene + common gradient + the
+        # frames' mean gradient (kept; constant offsets do not matter)
+        residual = stack.data - scene - common - mean_own
+        residual -= np.median(residual)
+        sky = scene < 0.05
+        return float(np.std(residual[sky]))
+
+    # the masked band: there only 8 of 12 frames, whose gradients differ
+    # from the mean of all, a step at its edges with "level"
+    band = (slice(105, 135), slice(None))
+    above = (slice(60, 95), slice(None))
+
+    def step(stack):
+        """RMS of the band-minus-above profile along x (20-column chunks)."""
+        residual = stack.data - scene - common - mean_own
+        profile = np.median(residual[band], axis=0) - np.median(residual[above], axis=0)
+        chunks = profile.reshape(-1, 20).mean(axis=1)
+        return float(np.sqrt(np.mean((chunks - chunks.mean()) ** 2)))
+
+    assert step(level) > 0.12
+    assert step(matched) < 0.06
+    # median: every pixel takes the gradient of another frame (1.1 σ -> 0.36)
+    assert sky_error(matched) < (0.95 if method == "average" else 0.5) * sky_error(level)
+    # the nebula is the same in all frames: kept in full
+    centre = (slice(110, 130), slice(150, 170))
+    outside = (slice(5, 25), slice(5, 25))
+    kept = matched.data - common - mean_own
+    contrast = np.median(kept[centre]) - np.median(kept[outside])
+    assert contrast == pytest.approx(float(np.median(scene[centre])), abs=0.15)
+    with pytest.raises(ValueError, match="match_background"):
+        combine_images(frames, match_background="plane")

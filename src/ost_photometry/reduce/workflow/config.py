@@ -61,6 +61,9 @@ class ReduceConfig:
     shift_all: bool = False
     exposure_time_tolerance: float = 0.5
     stack_method: str = "average"
+    # Sky matching of the frames before stacking: "gradient" (level and
+    # large-scale shape: moon, light pollution, twilight), "level", "none"
+    stack_background: str = "gradient"
     target_name: str | None = None
     find_wcs: bool = True
     wcs_method: str = "astap"

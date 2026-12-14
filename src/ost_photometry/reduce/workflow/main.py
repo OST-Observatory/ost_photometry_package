@@ -35,6 +35,7 @@ from ..frame_selection import (
 )
 from ..instrument import get_egain_from_collection, resolve_system_gain
 from ..storage import check_storage_dtype
+from ..weighted_combine import BACKGROUND_MATCHING
 from .bias import master_bias
 from .config import ReduceConfig
 from .dark import master_dark, reduce_dark
@@ -101,6 +102,7 @@ def _stack_on_moving_object(output_path: Path, image_types: list[str], cfg,
         stack_weighting=cfg.stack_weighting,
         quality_table=quality_table,
         keep_input_frames=cfg.keep_aligned_lights,
+        stack_background=cfg.stack_background,
     )
     for path in object_dir.glob("combined_filter_*.fit"):
         mark_object_stack(path, str(cfg.moving_object), track)
@@ -161,6 +163,7 @@ def reduce_main(
     shift_all: bool = False,
     exposure_time_tolerance: float = 0.5,
     stack_method: str = "average",
+    stack_background: str = "gradient",
     target_name: str | None = None,
     find_wcs: bool = True,
     wcs_method: str = "astap",
@@ -381,6 +384,13 @@ def reduce_main(
         Possibilities: ``median`` or ``average`` or ``sum``
         Default is ``average`.
 
+    stack_background
+        Sky matching of the frames before stacking: ``gradient`` (level and
+        large-scale shape, which moon, light pollution, twilight and thin
+        clouds change from frame to frame; stars and objects drop out of the
+        fit), ``level`` (constant per frame) or ``none``.
+        Default is ``gradient``.
+
     target_name
         Name of the target. Used for file selection.
         Default is ``None``.
@@ -537,6 +547,7 @@ def reduce_main(
         shift_all=shift_all,
         exposure_time_tolerance=exposure_time_tolerance,
         stack_method=stack_method,
+        stack_background=stack_background,
         target_name=target_name,
         find_wcs=find_wcs,
         wcs_method=wcs_method,
@@ -886,6 +897,10 @@ def _run_reduction(cfg: ReduceConfig) -> None:
         raise ValueError(
             f"stack_weighting must be one of {SUPPORTED_STACK_WEIGHTING}, "
             f"got {cfg.stack_weighting!r}"
+        )
+    if cfg.stack_background not in BACKGROUND_MATCHING:
+        raise ValueError(
+            f"stack_background must be one of {BACKGROUND_MATCHING}, got {cfg.stack_background!r}"
         )
     if cfg.reference_image_selection not in SUPPORTED_REFERENCE_SELECTION:
         raise ValueError(
@@ -1296,6 +1311,7 @@ def _run_reduction(cfg: ReduceConfig) -> None:
             stack_weighting=cfg.stack_weighting,
             quality_table=quality_table,
             keep_input_frames=cfg.keep_aligned_lights,
+            stack_background=cfg.stack_background,
         )
 
         if cfg.find_wcs and not cfg.find_wcs_of_all_images:

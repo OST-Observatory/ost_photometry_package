@@ -58,5 +58,7 @@ def test_run_reduction_rejects_inconsistent_quality_options(tmp_path):
         main._run_reduction(ReduceConfig(**base, stack_weighting="seeing"))
     with pytest.raises(ValueError, match="reference_image_selection must be one of"):
         main._run_reduction(ReduceConfig(**base, reference_image_selection="sharpest"))
+    with pytest.raises(ValueError, match="stack_background must be one of"):
+        main._run_reduction(ReduceConfig(**base, stack_background="plane"))
     with pytest.raises(ValueError, match="Unknown frame_selection keys"):
         main._run_reduction(ReduceConfig(**base, frame_selection={"fwhm_limit": 3.0}))

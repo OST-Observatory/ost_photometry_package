@@ -13,6 +13,22 @@ section of this file.
 
 ### Added
 
+- **Sky gradients matched before stacking** (`stack_background`, default
+  `"gradient"`; `ReduceConfig`, `run_reduction`, archive `StackSettings`,
+  `combine_images(match_background="gradient")`): besides the sky level,
+  the large-scale sky shape of every frame relative to the weighted mean
+  frame (moon, light pollution, twilight, thin clouds) is fitted on frames
+  binned to about 512 px (2-D polynomial, degree 0–4 by cross-validation,
+  stars and objects of the mean masked) and subtracted, as Siril's
+  background extraction on a sequence, but stars and objects drop out of
+  the difference and stay untouched, and the gradient all frames share
+  stays in the stack. Synthetic frames with own gradients: the step at a
+  band masked in a third of them falls from 0.19 to 0.03 σ, a median stack's
+  sky error from 1.1 to 0.36 σ. PN ARO 121 Hα (45 frames, gradients up to
+  2 σ of a frame): 4 % less pixel noise in the stack; HAT-P-20 V (173
+  frames): unchanged, +27 % stacking time. Header `BGMATCH`, `BGGRADN`,
+  `BGGRADMX`. `"level"` restores the previous behaviour.
+
 - **Automatic gradient removal for colour images**, like Siril's
   background extraction (`imaging.background.fit_gradient`,
   `remove_gradient`): new method `rbf` (thin-plate spline through the sky

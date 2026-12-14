@@ -63,7 +63,9 @@ sum:    the mean × n
   scatter between frames, `std(ddof=1)/√n`.
 - **Flats:** each frame is scaled to median 1, data and σ alike.
 - **Science stacks:** every frame is first brought to a common flux level
-  and then shifted to the common (weighted mean) sky level.
+  and then shifted to the common (weighted mean) sky level; with
+  `stack_background="gradient"` (default) also its sky gradient relative
+  to the mean frame is subtracted (a smooth polynomial; the σ is unchanged).
   - *Flux level:* `reduce.quality.frame_flux_scales` measures bright,
     unsaturated, isolated stars of the reference frame in every frame
     (aperture 3 × the largest FWHM, the pixels good in both frames, at

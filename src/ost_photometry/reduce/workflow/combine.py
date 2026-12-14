@@ -62,11 +62,19 @@ from ..registration.moving_object import (
     object_track,
 )
 from ..storage import cast_like
-from ..weighted_combine import weighted_average_combine
+from ..weighted_combine import BACKGROUND_MATCHING, weighted_average_combine
 from .stack import stack_filter_images, stack_meta_for_filter
 
 CAMERA_COMBINATIONS = ("separate", "combine")
 LIGHT_TYPES = ["Light Frame", "Light", "LIGHT"]
+
+
+def _check_stack_settings(settings: StackSettings) -> None:
+    if settings.camera_combination not in CAMERA_COMBINATIONS:
+        raise ValueError(f"camera_combination must be one of {CAMERA_COMBINATIONS}")
+    if settings.stack_background not in BACKGROUND_MATCHING:
+        raise ValueError(f"stack_background must be one of {BACKGROUND_MATCHING}, "
+                         f"got {settings.stack_background!r}")
 
 
 @dataclass
@@ -74,6 +82,8 @@ class StackSettings:
     frame_selection: Mapping[str, object] | FrameSelection | None = None
     stack_weighting: str = "fwhm"
     stack_method: str = "average"
+    #: Sky matching before stacking: "gradient", "level" or "none"
+    stack_background: str = "gradient"
     shift_method: str = "wcs"
     wcs_method: str = "astap"
     camera_combination: str = "separate"
@@ -312,7 +322,7 @@ def stack_aligned_frames(
             file_name = stack_filter_images(
                 paths, settings.stack_method, settings.dtype,
                 str(quality_table["filter"][idx[0]]), cam_dir, name,
-                weights=weights, stack_meta=meta,
+                weights=weights, stack_meta=meta, background=settings.stack_background,
             )
             stack_path = cam_dir / file_name
             with fits.open(stack_path, mode="update") as hdul:
@@ -484,8 +494,7 @@ def stack_planned(
     overview ``<out>/stacks/summary.ecsv``, which is also returned.
     """
     settings = settings or StackSettings()
-    if settings.camera_combination not in CAMERA_COMBINATIONS:
-        raise ValueError(f"camera_combination must be one of {CAMERA_COMBINATIONS}")
+    _check_stack_settings(settings)
     reduced = {str(fid): str(path) for fid, status, path in zip(
         reduction_report["frame_id"], reduction_report["status"],
         reduction_report["reduced_path"], strict=True) if str(status) == "reduced"}
@@ -576,8 +585,7 @@ def restack_planned(
     (also returned). See :func:`restack_target`.
     """
     settings = settings or StackSettings()
-    if settings.camera_combination not in CAMERA_COMBINATIONS:
-        raise ValueError(f"camera_combination must be one of {CAMERA_COMBINATIONS}")
+    _check_stack_settings(settings)
     rows: list[dict[str, object]] = []
     for target_id, info in _selected_targets(plan, targets):
         rows.extend(restack_target(target_id, info, out_dir, restack_dir, settings, log=log))

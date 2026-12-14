@@ -32,6 +32,7 @@ fails as soon as an installed ccdproc behaves correctly.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -46,6 +47,16 @@ CCDPROC_CHECKED_VERSION = "2.5.1"
 
 #: Default memory budget per call (bytes). Larger blocks are not faster.
 DEFAULT_MEM_LIMIT = 2e9
+
+#: Values of ``match_background`` in :func:`combine_images` (``False`` /
+#: ``True`` mean ``"none"`` / ``"level"``).
+BACKGROUND_MATCHING = ("none", "level", "gradient")
+
+#: Longer side of the binned frames on which the gradients are fitted.
+_GRADIENT_BINNED_SIZE = 512
+
+#: Frames with a shorter side below this get only their level matched.
+_GRADIENT_MIN_SIZE = 64
 
 #: Bytes per value held during a block (measured): data and products in
 #: float64 plus the copies made by the sigma clipping and the masks.
@@ -238,7 +249,7 @@ def combine_images(
     mem_limit: float = DEFAULT_MEM_LIMIT,
     dtype: str | np.dtype | None = None,
     unit=None,
-    match_background: bool = False,
+    match_background: bool | str = False,
     clip_snoise: float | None = None,
     clip_snoise_radius: int = 0,
 ) -> CCDData:
@@ -255,13 +266,29 @@ def combine_images(
     (or relative to the pixel value) cuts star cores and wings of the frames
     with the best / worst seeing, which loses flux of bright stars.
 
-    ``match_background=True`` shifts every frame to the common (weighted
-    mean) sky level before clipping and combining: frames from different
-    nights differ in sky brightness, and the per-pixel clipping would keep
-    the brighter frames in some pixels and reject them in others, which
-    turns the sky difference into pixel-to-pixel noise. The shift is a
-    constant per frame (clipped median of the unmasked pixels); the
-    uncertainty is unchanged.
+    ``match_background`` brings the frames to a common sky before clipping
+    and combining: frames from different nights differ in sky brightness,
+    and the per-pixel clipping would keep the brighter frames in some pixels
+    and reject them in others, which turns the sky difference into
+    pixel-to-pixel noise. ``"level"`` (or ``True``) shifts every frame to the
+    common (weighted mean) sky level, a constant per frame (clipped median
+    of the unmasked pixels). ``"gradient"`` also matches the large-scale
+    shape: moon, light pollution, twilight and thin clouds change the sky
+    gradient from frame to frame, so that the stack is a patchwork of
+    gradients and the clipping again sees them as noise. Every frame minus
+    the weighted mean frame (both binned to about
+    :data:`_GRADIENT_BINNED_SIZE` pixels, stars and objects of the mean
+    masked) is fitted with a 2-D polynomial whose degree (0 ... 4) is
+    chosen by cross-validation (:func:`ost_photometry.imaging.background.fit_gradient`),
+    and the polynomial is subtracted. Stars and objects are the same in all
+    frames and drop out of the difference, so neither ends up in the
+    models; the gradient all frames share stays in the stack (for the
+    colour image, :mod:`ost_photometry.imaging` removes it); frames smaller
+    than :data:`_GRADIENT_MIN_SIZE` pixels get the level only. ``"none"`` (or
+    ``False``): no matching. The uncertainty is unchanged. The header gets
+    ``BGMATCH`` and, for ``"gradient"``, the number of frames with a
+    matched gradient (``BGGRADN``) and the largest model range
+    (``BGGRADMX``, 1st to 99th percentile, data units).
 
     ``method`` is ``average``, ``median`` or ``sum``; ``weights`` (not for
     the median) and ``scale`` (multiplies data and σ of each frame, e.g. the
@@ -299,16 +326,27 @@ def combine_images(
     del first
     thresholds = (sigma_clip_low_thresh, sigma_clip_high_thresh) if sigma_clip else None
     clip_sigma = sigma_clip and clip_snoise is not None
+    background = _background_mode(match_background)
     offsets = np.zeros(n)
-    peak = None
-    if match_background or clip_sigma:
-        offsets, sky_ref, peak = _frame_pass(
+    peak = gradients = None
+    if background != "none" or clip_sigma:
+        offsets, sky_ref, peak, gradients = _frame_pass(
             images, factors, weights, unit, shape,
-            match_background=match_background,
+            match_background=background != "none",
             peak_radius=int(clip_snoise_radius) if clip_sigma else None,
+            gradients=(background == "gradient" and len(shape) == 2 and n > 1
+                       and min(shape) >= _GRADIENT_MIN_SIZE),
         )
-        if not match_background:
+        if background == "none":
             offsets = np.zeros(n)
+    if background == "gradient" and gradients is None:
+        background = "level"  # one frame, not 2-D or too small for a fit
+    if background != "none":
+        _set_keyword(meta, "BGMATCH", background, "Background matching of the frames")
+    if gradients is not None:
+        _set_keyword(meta, "BGGRADN", gradients.n_matched, "Frames with a matched sky gradient")
+        _set_keyword(meta, "BGGRADMX", float(f"{gradients.largest:.4g}"),
+                     "Largest matched gradient (1-99 %, data units)")
 
     value = np.empty(shape, dtype=out_dtype)
     uncertainty = np.empty(shape, dtype=out_dtype)
@@ -350,6 +388,8 @@ def combine_images(
             block_sigma = np.empty(block.shape, dtype=np.float64) if use_sigma else None
             for i, (data_src, mask_src, unc_src) in enumerate(sources):
                 block[i] = np.asarray(data_src[start:stop], dtype=np.float64) * factors[i] + offsets[i]
+                if gradients is not None:
+                    gradients.subtract(i, block[i], start, stop)
                 if mask_src is not None:
                     block_mask[i] = np.asarray(mask_src[start:stop], dtype=bool)
                 if use_sigma:
@@ -368,15 +408,89 @@ def combine_images(
                    uncertainty=StdDevUncertainty(uncertainty))
 
 
-def _frame_pass(
-    images, factors, weights, unit, shape, *, match_background: bool, peak_radius: int | None
-) -> tuple[np.ndarray, float, np.ndarray | None]:
-    """One read of every frame: sky levels and, optionally, the peak map.
+def _set_keyword(meta, key: str, value, comment: str) -> None:
+    """Header keyword with comment (plain value for a ``dict`` meta)."""
+    meta[key] = (value, comment) if isinstance(meta, fits.Header) else value
 
-    Returns ``(offsets, sky_ref, peak)``: the shift of every frame to the
-    weighted mean sky level ``sky_ref`` (see ``match_background``) and,
-    with ``peak_radius``, the maximum of the weighted mean frame minus
-    ``sky_ref`` within that radius (``float32``, ≥ 0).
+
+def _background_mode(match_background: bool | str) -> str:
+    if match_background is True:
+        return "level"
+    if match_background is False or match_background is None:
+        return "none"
+    if match_background not in BACKGROUND_MATCHING:
+        raise ValueError(f"match_background must be one of {BACKGROUND_MATCHING} "
+                         f"(or True / False), got {match_background!r}")
+    return str(match_background)
+
+
+class _FrameGradients:
+    """Sky gradient of every frame relative to the mean frame (binned fits)."""
+
+    def __init__(self, fits_: list, factor: int, shape: tuple[int, ...]):
+        self.fits, self.factor, self.width = fits_, factor, shape[1]
+        self._cols = (np.arange(self.width) + 0.5) / factor - 0.5
+        ranges = [float(np.subtract(*np.percentile(f.model, [99, 1]))) for f in fits_
+                  if f is not None]
+        self.n_matched = len(ranges)
+        self.largest = max(ranges, default=0.0)
+
+    def subtract(self, i: int, block: np.ndarray, start: int, stop: int) -> None:
+        fit = self.fits[i]
+        if fit is None:
+            return
+        rows = (np.arange(start, stop) + 0.5) / self.factor - 0.5
+        block -= fit.evaluate_grid(rows, self._cols)
+
+
+def _binned_sky(data: np.ndarray, good: np.ndarray, sky: float, factor: int) -> np.ndarray:
+    """Mean of ``factor`` x ``factor`` blocks minus ``sky`` (NaN: under half covered)."""
+    h, w = data.shape[0] // factor, data.shape[1] // factor
+    values = np.where(good, data - sky, np.nan)[: h * factor, : w * factor]
+    values = values.reshape(h, factor, w, factor)
+    covered = good[: h * factor, : w * factor].reshape(h, factor, w, factor).mean(axis=(1, 3))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # empty blocks
+        binned = np.nanmean(values, axis=(1, 3))
+    return np.where(covered >= 0.5, binned, np.nan).astype(np.float32)
+
+
+def _gradient_fits(binned: list[np.ndarray], weights: np.ndarray, factor: int,
+                   shape: tuple[int, ...]) -> _FrameGradients:
+    """Polynomial (degree by cross-validation) of every binned frame minus
+    the weighted mean frame, stars and objects of the mean masked."""
+    from ..imaging.background import fit_gradient, source_mask
+
+    cube = np.stack(binned)
+    finite = np.isfinite(cube)
+    w = np.where(weights > 0, weights, 0.0)[:, None, None]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = (np.where(finite, cube, 0.0) * w).sum(axis=0) / (finite * w).sum(axis=0)
+    valid = np.isfinite(mean)
+    if not valid.any():
+        return _FrameGradients([None] * len(binned), factor, shape)
+    filled = np.where(valid, mean, float(np.median(mean[valid])))
+    mask = source_mask(filled, block=2, dilate=1) | ~valid
+    fits_ = []
+    for frame in cube:
+        fit = fit_gradient(frame - mean, method="polynomial", degree="auto", mask=mask)
+        fits_.append(fit if fit.model is not None and fit.degree != 0 else None)
+    return _FrameGradients(fits_, factor, shape)
+
+
+def _frame_pass(
+    images, factors, weights, unit, shape, *, match_background: bool, peak_radius: int | None,
+    gradients: bool = False,
+) -> tuple[np.ndarray, float, np.ndarray | None, _FrameGradients | None]:
+    """One read of every frame: sky levels and, optionally, the peak map
+    and the sky gradients.
+
+    Returns ``(offsets, sky_ref, peak, gradients)``: the shift of every
+    frame to the weighted mean sky level ``sky_ref`` (see
+    ``match_background``), with ``peak_radius`` the maximum of the weighted
+    mean frame minus ``sky_ref`` within that radius (``float32``, ≥ 0), and
+    with ``gradients`` the gradient of every frame relative to the mean
+    frame (see ``match_background="gradient"``).
     """
     from astropy.stats import sigma_clipped_stats
     from scipy.ndimage import maximum_filter
@@ -388,6 +502,8 @@ def _frame_pass(
     if peak_radius is not None:
         total = np.zeros(shape, dtype=np.float32)
         wsum = np.zeros(shape, dtype=np.float32)
+    factor = max(1, int(np.ceil(max(shape) / _GRADIENT_BINNED_SIZE)))
+    binned = []
     for i, image in enumerate(images):
         ccd = image if isinstance(image, CCDData) else CCDData.read(image, unit=unit)
         data = np.asarray(ccd.data, dtype=np.float64) * factors[i]
@@ -400,6 +516,8 @@ def _frame_pass(
             wi = w[i] if w[i] > 0 else 0.0
             total += np.where(good, data - sky[i], 0.0) * wi
             wsum += good * wi
+        if gradients:
+            binned.append(_binned_sky(data, good, sky[i], factor))
         del ccd, data, good
     reference = float(np.sum(w * sky) / np.sum(w)) if np.sum(w) > 0 else float(np.mean(sky))
     offsets = reference - sky if match_background else np.zeros(n)
@@ -410,7 +528,8 @@ def _frame_pass(
         del total, wsum
         size = 2 * max(int(peak_radius), 0) + 1
         peak = maximum_filter(np.clip(mean, 0.0, None).astype(np.float32), size=size)
-    return offsets, reference, peak
+    frame_gradients = _gradient_fits(binned, w, factor, shape) if gradients else None
+    return offsets, reference, peak, frame_gradients
 
 
 def weighted_average_combine(
@@ -437,6 +556,7 @@ def weighted_average_combine(
 
 
 __all__ = [
+    "BACKGROUND_MATCHING",
     "CCDPROC_CHECKED_VERSION",
     "MIN_CLIP_FRAMES",
     "clip_against_uncertainty",
