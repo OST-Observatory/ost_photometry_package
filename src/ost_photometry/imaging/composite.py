@@ -5,7 +5,9 @@ Order of the steps (each optional except mixing and stretching):
 1. crop to the field all filters cover, replacement of isolated cold
    pixels (``cosmetic_correction``), banding removal per filter
    (``remove_banding``: horizontal / vertical stripes, Siril "Canon
-   Banding Reduction"), gradient removal per filter (``remove_gradient``),
+   Banding Reduction"), gradient removal per filter (``remove_gradient``,
+   default ``"auto"``: thin-plate spline as Siril's RBF background
+   extraction, smoothing chosen by cross-validation),
 2. mixing of the filters into R / G / B (and the luminance),
 3. background neutralisation (default): the sky is zero in every channel,
 4. white balance: star-based (``star_color_calibration``, broadband only)
@@ -34,8 +36,8 @@ from astropy.io import fits
 from ..core.pixel_masks import fill_masked_pixels
 from .background import (
     cosmetic_correction,
+    fit_gradient,
     neutralize_background,
-    remove_gradient,
     sky_level,
 )
 from .banding import banding_strengths, line_noise, remove_banding, visible_banding
@@ -62,9 +64,18 @@ class ColorSettings:
     #: Stripes to remove: ``"horizontal"`` (along the rows, as displayed),
     #: ``"vertical"``, ``"both"`` or ``None`` (off); see :mod:`.banding`
     remove_banding: str | None = None
-    remove_gradient: bool = False
-    gradient_method: str = "polynomial"
-    gradient_degree: int = 2
+    #: ``"auto"``: removed per filter where at least
+    #: :data:`AUTO_GRADIENT_SKY_FRACTION` of the sky tiles are free of
+    #: objects; ``True``: always; ``False``: off. See
+    #: :func:`.background.remove_gradient`
+    remove_gradient: bool | str = "auto"
+    #: ``"rbf"`` (thin-plate spline), ``"polynomial"`` or ``"background2d"``
+    gradient_method: str = "rbf"
+    #: Polynomial degree (``"auto"``: cross-validated); for ``remove_banding``
+    #: the degree of the kept trend along the lines (2 for ``"auto"``)
+    gradient_degree: int | str = "auto"
+    #: Thin-plate-spline smoothing (``"auto"``: cross-validated)
+    gradient_smoothing: float | str = "auto"
     gradient_box: int | None = None
     star_color_calibration: bool = False
     channel_factors: dict[str, float] | None = None
@@ -79,6 +90,12 @@ class ColorSettings:
     green_noise_removal: str | None = None
     green_noise_amount: float = 1.0
     green_noise_preserve_lightness: bool = True
+
+
+#: With ``remove_gradient="auto"`` the gradient of a filter is removed only
+#: when at least this fraction of the sky tiles is free of objects (an
+#: object filling the field leaves the model too little to stand on).
+AUTO_GRADIENT_SKY_FRACTION = 0.3
 
 
 @dataclass
@@ -259,19 +276,20 @@ def compose(stacks: Mapping[str, str | Path], settings: ColorSettings | None = N
         data = {k: v for k, (v, _n) in fixed.items()}
         log["cold_pixels_replaced"] = {k: n for k, (_v, n) in fixed.items()}
     hints = []
+    banding_degree = 2 if settings.gradient_degree == "auto" else settings.gradient_degree
     if settings.remove_banding:
         removed = {}
         for k, v in data.items():
             noise = line_noise(v)
             data[k], model = remove_banding(v, direction=settings.remove_banding,
-                                            degree=settings.gradient_degree)
+                                            degree=banding_degree)
             removed[k] = round(float(np.std(model)) / noise, 3)
         # amplitude of the subtracted stripes in units of the sky noise
         log["banding"] = {"direction": settings.remove_banding, "removed": removed}
     corrected = {"horizontal": ("horizontal", "both"), "vertical": ("vertical", "both")}
     visible = banding_strengths(
         data, [line for line, done in corrected.items() if settings.remove_banding not in done],
-        settings.gradient_degree)
+        banding_degree)
     if visible:
         log["banding_strength"] = {line: {k: round(v, 3) for k, v in scales.items()}
                                    for line, scales in visible.items()}
@@ -283,10 +301,29 @@ def compose(stacks: Mapping[str, str | Path], settings: ColorSettings | None = N
         found = "; ".join(f"{line} {', '.join(v)}" for line, v in strong.items())
         hints.append(f"banding ({found} x the sky noise); "
                      f"remove_banding={direction!r} removes it")
+    if settings.remove_gradient not in (True, False, "auto"):
+        raise ValueError("remove_gradient must be True, False or 'auto', "
+                         f"got {settings.remove_gradient!r}")
     if settings.remove_gradient:
-        data = {k: remove_gradient(v, method=settings.gradient_method,
-                                   degree=settings.gradient_degree,
-                                   box=settings.gradient_box)[0] for k, v in data.items()}
+        gradients, skipped = {}, []
+        for k, v in data.items():
+            fit = fit_gradient(v, method=settings.gradient_method,
+                               degree=settings.gradient_degree,
+                               smoothing=settings.gradient_smoothing, box=settings.gradient_box)
+            found = fit.model is not None and fit.degree != 0
+            apply = found and (settings.remove_gradient is True
+                               or fit.sky_fraction >= AUTO_GRADIENT_SKY_FRACTION)
+            if apply:
+                data[k] = (v - fit.model).astype(np.float32)
+            elif found:
+                skipped.append(k)
+            gradients[k] = {**fit.summary(), "removed": apply}
+        # amplitude: 1st to 99th percentile of the model in sky noise units
+        log["gradient"] = gradients
+        if skipped:
+            hints.append(f"gradient not removed in {', '.join(skipped)}: objects cover more "
+                         f"than {1 - AUTO_GRADIENT_SKY_FRACTION:.0%} of the sky tiles; "
+                         "remove_gradient=True removes it anyway")
     rgb = {ch: _mix(palette.mix[ch], data) for ch in CHANNELS}
     if settings.neutralize_background:
         rgb, levels = neutralize_background(rgb)

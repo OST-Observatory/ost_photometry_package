@@ -19,6 +19,7 @@ from ost_photometry.imaging import (
 )
 from ost_photometry.imaging.background import (
     cosmetic_correction,
+    fit_gradient,
     neutralize_background,
     remove_gradient,
     sky_level,
@@ -156,6 +157,86 @@ def test_gradient_touching_the_border_is_sky_not_an_object():
     # the object keeps (most of) its light: it is masked, not modelled
     contrast = float(np.median(fixed[centre]) - sky_mid)
     assert contrast == pytest.approx(float(np.median(nebula[centre])), rel=0.25)
+
+
+@pytest.mark.parametrize(("name", "expected"), [("none", 0), ("plane", 1), ("quadratic", 2)])
+def test_polynomial_degree_is_chosen_by_cross_validation(name, expected):
+    rng = np.random.default_rng(6)
+    yy, xx = np.indices(SHAPE)
+    gradient = {"none": 0.0 * xx, "plane": 0.01 * xx + 0.005 * yy,
+                "quadratic": 3.0 * ((xx - 100) / 400) ** 2 + 2.0 * (yy / 300) ** 2}[name]
+    data = _frame(_stars(rng), 1.0, 100.0, rng) + gradient.astype(np.float32)
+    fit = fit_gradient(data, method="polynomial")
+    assert fit.degree == expected
+    if expected == 0:
+        assert not fit.model.any() and fit.amplitude == 0.0  # nothing subtracted
+    truth = gradient - np.median(gradient)
+    assert np.std((data - fit.model) - (data - truth)) < 0.05
+
+
+def _ring_scene(rng, amplitude=0.8):
+    """Flat-field rings (daytime flats) on a sky with stars."""
+    yy, xx = np.indices(SHAPE)
+    radius = np.hypot(yy - 150, xx - 200) / 200
+    rings = amplitude * np.cos(2 * np.pi * 1.2 * radius)
+    return _frame(_stars(rng), 1.0, 100.0, rng) + rings.astype(np.float32), rings
+
+
+def test_rbf_removes_flat_rings_a_polynomial_cannot():
+    data, rings = _ring_scene(np.random.default_rng(7))
+    inner = (slice(20, -20), slice(20, -20))
+
+    def left(fit):
+        residual = rings - fit.model
+        return float(np.std((residual - np.median(residual))[inner])) / float(np.std(rings))
+
+    rbf = fit_gradient(data)  # default: rbf, smoothing chosen
+    assert rbf.method == "rbf" and rbf.smoothing is not None
+    assert left(rbf) < 0.3
+    assert left(fit_gradient(data, method="polynomial")) > 0.6
+    with pytest.raises(ValueError, match="smoothing"):
+        fit_gradient(data, smoothing=-1.0)
+    with pytest.raises(ValueError, match="degree"):
+        fit_gradient(data, method="polynomial", degree=1.5)
+
+
+@pytest.mark.parametrize("method", ["rbf", "polynomial"])
+def test_object_at_the_border_is_not_taken_for_sky(method):
+    """A nebula reaching the border is masked in the second pass (after a
+    stiff first fit) instead of being fitted away as sky structure."""
+    rng = np.random.default_rng(8)
+    yy, xx = np.indices(SHAPE)
+    nebula = 3.0 * np.exp(-((xx - 330) ** 2 + (yy - 150) ** 2) / (2 * 60.0**2))
+    data = _frame(_stars(rng), 1.0, 100.0, rng) + nebula.astype(np.float32)
+    fit = fit_gradient(data, method=method)
+    fixed = data - fit.model
+    centre = (slice(140, 160), slice(320, 340))
+    kept = float(np.median(fixed[centre])) - sky_level(fixed[20:80, 20:80])[0]
+    assert kept == pytest.approx(float(np.median(nebula[centre])), rel=0.15)
+
+
+def test_compose_removes_gradients_automatically(tmp_path, monkeypatch):
+    from ost_photometry.imaging import composite
+
+    stacks = _write_stacks(tmp_path, ["R", "V", "B"])
+    yy, xx = np.indices(SHAPE)
+    with fits.open(stacks["R"], mode="update") as hdul:
+        hdul[0].data = hdul[0].data + (0.02 * xx).astype(np.float32)
+        hdul.flush()
+    result = compose(stacks)  # remove_gradient="auto" by default
+    gradient = result.log["gradient"]
+    assert gradient["R"]["removed"] and gradient["R"]["method"] == "rbf"
+    assert gradient["R"]["amplitude"] > 3.0
+    assert not gradient["V"]["removed"] and "hint" not in result.log  # no gradient: nothing
+    # an object filling the field: left alone in auto mode, with a hint
+    monkeypatch.setattr(composite, "AUTO_GRADIENT_SKY_FRACTION", 1.01)
+    result = compose(stacks)
+    assert not result.log["gradient"]["R"]["removed"]
+    assert "gradient not removed in R" in result.log["hint"]
+    assert compose(stacks, ColorSettings(remove_gradient=True)).log["gradient"]["R"]["removed"]
+    assert "gradient" not in compose(stacks, ColorSettings(remove_gradient=False)).log
+    with pytest.raises(ValueError, match="remove_gradient"):
+        compose(stacks, ColorSettings(remove_gradient="yes"))
 
 
 def test_cosmetic_correction_replaces_cold_pixels_only():

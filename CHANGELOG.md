@@ -13,6 +13,23 @@ section of this file.
 
 ### Added
 
+- **Automatic gradient removal for colour images**, like Siril's
+  background extraction (`imaging.background.fit_gradient`,
+  `remove_gradient`): new method `rbf` (thin-plate spline through the sky
+  tiles, as Siril's RBF interpolation), now the default; the spline
+  smoothing and the polynomial degree (`gradient_smoothing`,
+  `gradient_degree` = `"auto"`) are chosen by cross-validation over the sky
+  tiles (simplest model within one standard error of the best; a constant,
+  i.e. no correction, when there is no gradient). The mask is found again
+  after a stiff first fit (polynomial up to degree 2) and then includes
+  objects at the border, which the old second pass took for sky with a
+  flexible model (a nebula at the border: 91 % kept instead of 0 %).
+  PN ARO 121, Hα: the flat ring (6 sky σ) is removed, a polynomial of
+  degree 4 leaves it. The log lists method, choice, sky tiles and model
+  amplitude per filter (`gradient`). `ColorSettings.remove_gradient` is now
+  `"auto"` by default (removed unless objects cover more than 70 % of the
+  sky tiles, then a hint); `True` / `False` as before.
+
 - **Banding removal for colour images** (`ColorSettings.remove_banding` =
   `"horizontal"`, `"vertical"` or `"both"`; `imaging.remove_banding`), like
   Siril's "Canon Banding Reduction" but without `amount` / `sigma` to tune:

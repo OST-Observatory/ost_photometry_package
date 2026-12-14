@@ -11,8 +11,7 @@ filters on one pixel grid, e-/s) into a colour image. Scripts:
 from ost_photometry.imaging import ColorSettings, compose, stacks_from_directory, write_images
 
 result = compose(stacks_from_directory("output/"),
-                 ColorSettings(palette="lrgb", remove_gradient=True,
-                               star_color_calibration=True))
+                 ColorSettings(palette="lrgb", star_color_calibration=True))
 write_images(result, "output/color/M104_lrgb")   # .tif (16 bit), .png, .jpg
 ```
 
@@ -49,11 +48,38 @@ Filter names are normalised (`Halpha` / `H alpha` → `Ha`, `O III` → `OIII`,
    `remove_gradient`, objects are masked. Unlike Siril's "Canon Banding
    Reduction" nothing needs tuning. Lines covered by an object get the
    level of their neighbours.
-3. Optional gradient removal per filter (`remove_gradient`): `polynomial`
-   (default, degree `gradient_degree` = 2, fitted to the sigma-clipped sky of
-   a 16-tile grid with stars and the halos of extended objects masked) or
-   `background2d` (`gradient_box`; follows smaller structures, but large
-   objects end up partly in the model).
+3. Gradient removal per filter (`remove_gradient`, default `"auto"`), like
+   Siril's background extraction but without samples to place or
+   parameters to tune. The sky is sampled on a 16-tile grid (sigma-clipped
+   median of the tiles that are at least half sky; stars and objects masked
+   with their halos, outlying tiles rejected) and a smooth model subtracted:
+   - `gradient_method="rbf"` (default): thin-plate spline through the tiles,
+     as Siril's RBF interpolation. The smoothing (`gradient_smoothing`,
+     `"auto"`) is chosen by 5-fold cross-validation over the sky tiles among
+     a constant, a plane and splines from stiff to flexible: the simplest
+     whose error on the left-out tiles is within one standard error of the
+     best. A constant wins when there is no gradient, and nothing is
+     subtracted. Removes moon and light-pollution gradients and the rings
+     and blotches of daytime flats (PN ARO 121, Hα: a ring of 6 sky σ gone;
+     a polynomial of degree 4 leaves it).
+   - `"polynomial"`: 2-D polynomial, `gradient_degree` (`"auto"`: 0 … 4,
+     chosen the same way). Stiffer, smooth gradients only.
+   - `"background2d"`: photutils `Background2D` (`gradient_box`, default an
+     eighth of the shorter side); follows smaller structures, but large
+     objects end up partly in the model.
+
+   The mask is found twice: on the image, with detections at the border
+   that cover more than 1 % of the frame taken for sky (a strong gradient
+   would otherwise be masked as an object), and again after a first, stiff
+   fit (polynomial up to degree 2) with everything that still stands out.
+   So a nebula at the border is not taken for sky and fitted away.
+   With `"auto"` a filter whose sky tiles are less than 30 % free of objects
+   keeps its gradient (the log hints at `remove_gradient=True`); `True`
+   removes it always, `False` never. The faint outer parts of a nebula or
+   galaxy that fills much of the field cannot be told from a gradient and
+   get weaker (as with any automatic background extraction): use
+   `remove_gradient=False` for such fields. About 2 s per filter for a
+   QHY600 bin-3 stack, 4–5 s for bin 2.
 4. Mixing into R / G / B.
 5. Sky neutralisation (default): the sky of every channel is set to zero.
 6. White balance: `star_color_calibration` (median star neutral, isolated
@@ -66,10 +92,13 @@ Filter names are normalised (`Halpha` / `H alpha` → `Ha`, `O III` → `OIII`,
 
 The result carries a log (palette, mix, sky levels, factors, stars used,
 stretch parameters, crop, `banding` with the removed stripe amplitude per
-filter, `banding_strength` of the directions not corrected); `write_images`
+filter, `banding_strength` of the directions not corrected, `gradient` per
+filter: method, chosen `degree` / `smoothing`, `sky_tiles` used, model
+`amplitude` from the 1st to the 99th percentile in units of the sky noise,
+`removed`); `write_images`
 stores it as JSON in the TIFF description. `sky_colour_spread` measures how
 much the sky colour varies over the field; above 0.08 the log suggests
-`remove_gradient=True`.
+`remove_gradient=True` (when it is off).
 
 `banding_strength` compares the banding profiles of three parts of every
 line (left / middle / right for rows): only stripes running through the
