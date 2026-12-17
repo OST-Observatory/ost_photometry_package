@@ -143,6 +143,28 @@ def _merge_extraction_results(
     return skipped
 
 
+def _attach_image_observables(image: AnalysisImage, sky_background) -> None:
+    """Write the frame's seeing and sky level onto every photometry row.
+
+    ``fwhm_image`` is the median FWHM [px] of the frame and ``sky_background``
+    the median background per pixel (image units) before it was subtracted.
+    They travel as columns because workers of the parallel extraction only
+    return the photometry table, not the image attributes.
+    """
+    n = len(image.photometry)
+    fwhm = getattr(image, "fwhm", None)
+    try:
+        fwhm = float(fwhm)
+    except (TypeError, ValueError):
+        fwhm = float("nan")
+    try:
+        sky = float(getattr(sky_background, "value", sky_background))
+    except (TypeError, ValueError):
+        sky = float("nan")
+    image.photometry["fwhm_image"] = np.full(n, fwhm)
+    image.photometry["sky_background"] = np.full(n, sky)
+
+
 def _extraction_qc_dir(image: AnalysisImage, *, gallery: bool) -> str:
     return str(extraction_plot_dir(image.out_path, gallery=gallery))
 
@@ -2365,7 +2387,7 @@ def main_extract(
         else:
             terminal_output.print_to_terminal(msg, indent=2)
 
-    _, rms_background = determine_background(
+    sky_background, rms_background = determine_background(
         image,
         sigma_background=sigma_value_background_clipping,
     )
@@ -2591,6 +2613,7 @@ def main_extract(
             image.photometry,
             getattr(image, "wcs", None),
         )
+        _attach_image_observables(image, sky_background)
 
         method_label = {
             "APER": "aperture photometry",

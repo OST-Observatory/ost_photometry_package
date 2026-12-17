@@ -431,7 +431,10 @@ Faint outliers are flagged only in short runs within one night (at most
 may be an eclipse. With a known ephemeris (OOI period and `transit_time`
 as BJD_TDB) faint points within ±0.05 in phase of phase 0 and 0.5 are never
 flagged, and the nightly normalisation uses the points outside these
-windows.
+windows. With the transit duration (`transit_duration`, T14 in hours) the
+windows shrink to half of it plus max(15 min, 10 % of it) on each side;
+for short periods ±0.05 in phase covers the whole night (HAT-P-20:
+±3.5 h).
 
 ### Flux fallback (filters without catalog calibration)
 

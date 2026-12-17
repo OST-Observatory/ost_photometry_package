@@ -413,6 +413,13 @@ the stars it spared, then the plain RMS without the flagged epochs, so stars
 with short eclipses drop out. Candidates and the chosen ensemble are listed
 in `tables/light_curve_ensemble.ecsv`.
 
+**Observables per row.** `fwhm` (median FWHM of the frame, px), `sky`
+(median sky per pixel before the background was subtracted, image units)
+and `x` / `y` (pixel position of the source) belong to the frame of the
+row's filter. On aligned frames `x` / `y` are positions on the common grid,
+not on the sensor. Colour rows and tables written before these columns
+existed carry NaN (old tables: `x` / `y` of the reference filter only).
+
 **Bad epochs** (`flag_epoch`, reason in `flag_epoch_reason`) are global: a
 cloud dims every star. Reasons: `ensemble_incomplete` (fewer than half of
 the ensemble measured), `transparency` (the common mode leaves its night's
@@ -427,6 +434,7 @@ outliers (open grey), and stay out of the y-limits. Rows are never deleted.
 | `lightcurve_jd_<name>_<filter>` | Science light curve (OOI). Magnitudes inverted; y-limits span unflagged points (eclipse dips stay in view). |
 | `lightcurve_diff_jd_<name>_<filter>`, `lightcurve_diff_folded_<name>_<filter>` | Differential product (`dflux`, OOI / ensemble) of the same source. |
 | `ensemble_qc_<filter>` | Common mode per epoch with bad epochs by reason; scatter of the ensemble stars; `dmag` of ensemble stars (leave-one-out) and OOI. Under `diagnostics/lightcurves/`. |
+| `residuals_vs_observables_<name>_<filter>` | Top row: differential residual of the OOI (`dmag`, Clear: relative flux; minus the nightly median) vs airmass, FWHM, sky, pixel x / y and time. Bottom row: the same for a check star, the quietest star within ±1 mag of the OOI outside the comparison ensemble (ensemble members cannot serve: their leave-one-out residuals average to zero by construction). Theil–Sen slope with 95 % interval and Spearman ρ per panel; red when significant. Outliers, bad epochs and eclipse windows are grey and stay out of the trend; give the OOI a `transit_duration` (hours), otherwise the ±0.05-phase window can cover the whole night. Under `diagnostics/lightcurves/` (`plot_light_curve_residuals`). |
 | `lightcurve_folded_<name>_<filter>` | Phase \(0\ldots 1\) (optionally two cycles), marker at phase 0. |
 | `check_star_qc_<filter>` | OOI vs the **K most variable catalog calibrators** (excess RMS, not raw RMS). OOI `id`s are removed from the calibrator pool even if they have `mag_std_*`. |
 | `calibrator_variability_<filter>` | Catalog calibrators only (OOI excluded): excess RMS vs magnitude, residual LCs (top-K in colour). |

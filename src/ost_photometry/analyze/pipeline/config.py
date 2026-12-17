@@ -500,6 +500,9 @@ class LightCurveConfig:
     plot_light_curve_calibration_objects: bool = False
     #: Overview raster (OOI + N random), not one PDF per star.
     plot_light_curve_all_objects: bool = False
+    #: Residual sheet per OOI: differential residual vs airmass, FWHM, sky
+    #: and pixel position (``diagnostics/lightcurves/residuals_vs_observables_*``).
+    plot_light_curve_residuals: bool = True
     #: Phase-bin width (0–1) or number of phase bins (≥ 1) for folded curves.
     light_curve_binning_factor: float | None = None
     light_curve_quantity: Literal["magnitude", "flux"] = "magnitude"

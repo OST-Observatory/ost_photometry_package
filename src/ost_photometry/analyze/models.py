@@ -65,6 +65,10 @@ class ObjectOfInterest:
         #   Set defaults for period and transit time
         self.transit_time: str | None = None
         self.period: float | None = None
+        #   Total transit / eclipse duration in hours (T14). Optional: only
+        #   narrows the window that is kept out of outlier flags, nightly
+        #   zero points and residual trends (default ±0.05 in phase).
+        self.transit_duration: float | None = None
 
         #   Proper motion (mas/yr, μ_α* and μ_δ) and the epoch of the
         #   coordinates (Simbad: ICRS J2000); see move_to_epoch.

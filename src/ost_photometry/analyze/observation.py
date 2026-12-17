@@ -14,6 +14,17 @@ from .models import ImageSeries, ObjectOfInterest
 from .ooi_ids import ooi_photometry_ids
 
 
+def _transit_duration(durations, index: int) -> float | None:
+    """Transit duration (hours) of object ``index``; ``None`` for '?' / missing."""
+    if not durations or index >= len(durations):
+        return None
+    try:
+        value = float(durations[index])
+    except (TypeError, ValueError):
+        return None
+    return value if np.isfinite(value) and value > 0 else None
+
+
 class Observation:
     """Container for data taken during an observation session."""
 
@@ -49,6 +60,7 @@ class Observation:
         object_names: list[str] | None = kwargs.get("object_names")
         periods: list[float] | None = kwargs.get("periods")
         transit_times: list[str] | None = kwargs.get("transit_times")
+        transit_durations: list[float | str | None] | None = kwargs.get("transit_durations")
         resolve_names: bool = kwargs.get("resolve_names", True)
 
         obs = object.__new__(cls)
@@ -65,6 +77,7 @@ class Observation:
                     if add_periods:
                         ooi.period = periods[i]
                         ooi.transit_time = transit_times[i]
+                    ooi.transit_duration = _transit_duration(transit_durations, i)
                     objects.append(ooi)
         elif object_names is not None:
             for i, name in enumerate(object_names):
@@ -94,6 +107,7 @@ class Observation:
                 if add_periods:
                     ooi.period = periods[i]
                     ooi.transit_time = transit_times[i]
+                ooi.transit_duration = _transit_duration(transit_durations, i)
                 objects.append(ooi)
 
         obs.objects_of_interest = objects

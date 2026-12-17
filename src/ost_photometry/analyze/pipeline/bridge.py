@@ -57,6 +57,12 @@ PER_FILTER_QC_COLUMNS = (
     "neighbour_flux_fraction",
     "blended",
     "centroid_shift",
+    # Observables for the light-curve residual diagnostics: pixel position,
+    # seeing and sky level of the frame each band was measured on.
+    "x_fit",
+    "y_fit",
+    "fwhm_image",
+    "sky_background",
 )
 
 

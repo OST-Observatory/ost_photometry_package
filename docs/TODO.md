@@ -6,7 +6,7 @@ Closed migration notes live in [ARCHITECTURE_AND_MIGRATION.md](ARCHITECTURE_AND_
 [PIPELINE_CONFIG.md](PIPELINE_CONFIG.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and
 [COMPATIBILITY_REPORT.md](COMPATIBILITY_REPORT.md).
 
-**As of:** October 2026 (after 0.6.0)
+**As of:** December 2026
 
 **Priorities:** P1 = next sprint · P2 = track, no urgency · P3 = optional / long-term · — = operational, not code debt
 
@@ -439,17 +439,35 @@ floor); `dmag_err = \sqrt{\sigma_{\mathrm{OOI}}^2 + \sigma_{\mathrm{ens}}^2 +
 \sigma_{\mathrm{ens,exc}}^2}` for the differential product. Periodograms use
 the product they are run on.
 
-### Residuals vs observables (P1)
+### Residuals vs observables — done
 
-One diagnostic sheet: OOI residual (after the **differential** ensemble) vs
-airmass, FWHM, sky, pixel \((x,y)\). The catalog-transformed curve can share
-the same \(x\)-observables; do not mix `mag_cal` residuals into the
-differential depth QC. Correlation with airmass → extinction/colour; with
-FWHM → seeing/blend; with position → tracking.
+`light_curves.ecsv` carries `fwhm` (frame median, px), `sky` (frame median
+per pixel before the background subtraction), `x` / `y` (per filter; the
+extraction writes `fwhm_image` / `sky_background` as photometry columns,
+the bridge keeps `x_fit` / `y_fit` / … per filter). Sheet
+`diagnostics/lightcurves/residuals_vs_observables_<name>_<filter>`: OOI and
+a check star (quietest non-ensemble star within ±1 mag), residual minus the
+nightly median vs airmass, FWHM, sky, x, y, time; Theil–Sen slope and
+Spearman ρ. OOI option `transit_duration` (hours) narrows the eclipse
+window (the ±0.05-phase default covered the whole HAT-P-20 night).
 
-**Direction:** add `fwhm`, `sky`, `x`, `y` (and existing `airmass`) to
-`light_curves.ecsv` when extraction already has them. Views cannot invent
-those columns later.
+HAT-P-20 C7, V, out of transit (T14 = 1.85 h, 65 points, December 2026,
+full C7 run in `run_observables/`, GaiaXP because CDS was down): RMS
+3.8 mmag; significant trends with FWHM (7 mmag over 3.4–6.1 px), y (7 mmag
+over 0.2 px) and airmass (4 mmag over 1.13–1.55), none with the sky. Check
+star: x, ρ = 0.6. Within
+one night every observable follows time (airmass r = 0.93 with time, FWHM
+0.65, sky 0.55), so a single night does not tell them apart; several
+nights or a multi-regressor fit would.
+
+### Residuals vs observables — follow-ups (P2)
+
+- **Sensor position.** On aligned frames `x` / `y` are positions on the
+  common grid; tracking drift and flat-field errors need the position on
+  the sensor. reduce would write the alignment shift (e.g. `ALIGNDX` /
+  `ALIGNDY`, as `MOVDX` / `MOVDY` for moving objects), analyze adds it.
+- **Joint fit.** One regression of the residual on all observables (and
+  time) instead of one slope per panel, to separate correlated observables.
 
 ### Period search from the table (P2)
 
@@ -820,7 +838,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 
 ## Suggested order
 
-1. **P1:** Light curves — honest \(\sigma\) (ensemble excess floor for thin clouds; the scintillation term is done) and residuals vs airmass/FWHM/sky/\(x,y\). Differential product, quiet ensemble and `flag_epoch` are done.
+1. **P1:** Light curves — residual follow-ups (sensor position via the alignment shift, joint fit over the observables). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
 2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
 3. **P2:** Registration — tests for `(dx, dy)` axes, `aa_true` on a synthetic shift and shift outliers. Skipped-frame reporting and the reference WCS after `aa_true` are done. Do **not** start drizzle while the tests are open.
 4. **P2:** Registration — backend protocol (`fit` → `apply` → YAML) and pragmatic unification: every method on the reference grid; drop `make_big_images` from the workflow; **keep** filter-then-inter-filter.

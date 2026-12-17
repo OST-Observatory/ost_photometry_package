@@ -20,6 +20,7 @@ from ...post_processing.light_curve import (
     epoch_has_catalog_calibrated_mags,
     ids_excluding,
     is_epoch_native_photometry_table,
+    observables_from_photometry_tables,
     plot_from_light_curves_table,
     top_variable_calibrator_ids,
     write_epoch_meta_json,
@@ -80,8 +81,9 @@ def _ooi_id_name_pairs(objects_of_interest: list, filter_: str) -> list[tuple[in
     return pairs
 
 
-def _ooi_ephemerides(objects_of_interest: list, filter_: str) -> dict[int, tuple[float, float]]:
-    """``{photometry id: (period d, t0 BJD_TDB)}`` of objects with an ephemeris."""
+def _ooi_ephemerides(objects_of_interest: list, filter_: str) -> dict[int, tuple]:
+    """``{photometry id: (period d, t0 BJD_TDB, duration d or None)}`` of
+    objects with an ephemeris (duration from ``transit_duration`` in hours)."""
     from ...plots.lightcurves import transit_time_bjd_tdb
 
     out: dict[int, tuple[float, float]] = {}
@@ -92,7 +94,9 @@ def _ooi_ephemerides(objects_of_interest: list, filter_: str) -> dict[int, tuple
         if period is None or t0 in (None, "?") or oid is None:
             continue
         try:
-            out[int(oid)] = (float(period), transit_time_bjd_tdb(t0))
+            hours = getattr(obj, "transit_duration", None)
+            duration = float(hours) / 24.0 if hours else None
+            out[int(oid)] = (float(period), transit_time_bjd_tdb(t0), duration)
         except (TypeError, ValueError):
             continue
     return out
@@ -477,6 +481,9 @@ class LightCurveStep(base.PipelineStep):
             outlier_sigma=config.light_curve_outlier_sigma,
             observatory_location=config.observatory_location,
             ephemerides=ephemerides,
+            observables=observables_from_photometry_tables(
+                list(image_series.get_photometry().values()), source_ids
+            ),
         )
 
     def _plot_views(
@@ -548,6 +555,21 @@ class LightCurveStep(base.PipelineStep):
                     {
                         "filter_": filter_,
                         "ooi_ids": ooi_pairs,
+                        "file_type": file_type,
+                        "time_scale": config.light_curve_time_scale,
+                    },
+                )
+
+            if config.plot_light_curve_residuals and ooi_pairs and filter_ != color:
+                from ...plots.lightcurve_residuals import plot_residuals_vs_observables
+
+                start_plot_process(
+                    plot_residuals_vs_observables,
+                    (lc, output_dir),
+                    {
+                        "filter_": filter_,
+                        "ooi_ids": ooi_pairs,
+                        "ephemerides": _ooi_ephemerides(objects_of_interest, filter_),
                         "file_type": file_type,
                         "time_scale": config.light_curve_time_scale,
                     },

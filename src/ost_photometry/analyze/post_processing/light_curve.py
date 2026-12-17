@@ -668,6 +668,82 @@ def _airmass_for_rows(
     return out
 
 
+#: Per-row observables for residual diagnostics (``light_curves.ecsv`` name
+#: -> per-filter column of the epoch tables, written by the bridge).
+OBSERVABLE_COLUMNS = {
+    "fwhm": "fwhm_image",
+    "sky": "sky_background",
+    "x": "x_fit",
+    "y": "y_fit",
+}
+
+
+def _observables_for_rows(
+    sub: Table,
+    epoch_meta: dict | None,
+    filter_: str,
+) -> dict[str, np.ndarray]:
+    """Frame FWHM [px], sky per pixel and pixel position of each row.
+
+    Values come from ``<name>_<filter>`` columns of the epoch tables. Tables
+    written before those columns existed only carry ``x`` / ``y`` of the
+    reference filter; they are used when ``filter_`` is that filter. Missing
+    values are NaN.
+    """
+    n = len(sub)
+    out: dict[str, np.ndarray] = {}
+    for name, source in OBSERVABLE_COLUMNS.items():
+        col = f"{source}_{filter_}"
+        if col in sub.colnames:
+            out[name] = np.asarray(getattr(sub[col], "value", sub[col]), dtype=float)
+        else:
+            out[name] = np.full(n, np.nan)
+    if n and "x" in sub.colnames and "y" in sub.colnames and epoch_meta:
+        missing = not np.any(np.isfinite(out["x"]))
+        ref_filters = {
+            str(m.get("reference_filter"))
+            for m in epoch_meta.values()
+            if isinstance(m, dict) and m.get("reference_filter") is not None
+        }
+        if missing and ref_filters == {str(filter_)}:
+            out["x"] = np.asarray(sub["x"], dtype=float)
+            out["y"] = np.asarray(sub["y"], dtype=float)
+    return out
+
+
+def observables_from_photometry_tables(
+    tables: list[Table | None],
+    source_ids: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Observables of ``(n_images, n_ids)`` from per-frame photometry tables.
+
+    Rows are the frames (same order as ``tables``), columns the ``source_ids``
+    (as from :meth:`ImageSeries.get_flux_array`). An id that occurs twice in
+    one frame stays NaN there; missing columns give NaN.
+    """
+    ids_wanted = np.asarray(source_ids).astype(np.int64)
+    col_of = {int(sid): k for k, sid in enumerate(ids_wanted)}
+    n_img, n_obj = len(tables), len(ids_wanted)
+    out = {name: np.full((n_img, n_obj), np.nan) for name in OBSERVABLE_COLUMNS}
+    for i, tbl in enumerate(tables):
+        if tbl is None or len(tbl) == 0 or "id" not in tbl.colnames:
+            continue
+        ids = np.asarray(tbl["id"]).astype(np.int64)
+        uniq, counts = np.unique(ids, return_counts=True)
+        dup = set(int(v) for v in uniq[counts > 1])
+        rows = [(r, col_of[int(sid)]) for r, sid in enumerate(ids)
+                if int(sid) in col_of and int(sid) not in dup]
+        if not rows:
+            continue
+        r_idx, c_idx = (np.asarray(v, dtype=int) for v in zip(*rows, strict=True))
+        for name, source in OBSERVABLE_COLUMNS.items():
+            if source not in tbl.colnames:
+                continue
+            vals = np.asarray(getattr(tbl[source], "value", tbl[source]), dtype=float)
+            out[name][i, c_idx] = vals[r_idx]
+    return out
+
+
 def _empty_light_curves_table() -> Table:
     return Table(
         {
@@ -678,6 +754,10 @@ def _empty_light_curves_table() -> Table:
             "jd": np.array([], dtype=float),
             "bjd_tdb": np.array([], dtype=float),
             "airmass": np.array([], dtype=float),
+            "fwhm": np.array([], dtype=float),
+            "sky": np.array([], dtype=float),
+            "x": np.array([], dtype=float),
+            "y": np.array([], dtype=float),
             "night_id": np.array([], dtype=np.int64),
             "mag": np.array([], dtype=float),
             "mag_err": np.array([], dtype=float),
@@ -725,6 +805,7 @@ def _rows_from_epoch_native_source(
     errs = np.abs(np.asarray(sub[err_col].ravel(), dtype=float))
     jds = _row_jds_from_table(sub, epoch_meta, filter_)
     airmass = _airmass_for_rows(sub, epoch_meta, filter_)
+    observables = _observables_for_rows(sub, epoch_meta, filter_)
     if "epoch_id" in sub.colnames:
         eids = np.asarray(sub["epoch_id"]).astype(str)
     else:
@@ -778,6 +859,7 @@ def _rows_from_epoch_native_source(
             "jd": jds,
             "bjd_tdb": np.full(n, np.nan),
             "airmass": airmass,
+            **observables,
             "night_id": night_id_from_jd(jds),
             "mag": mag,
             "mag_err": mag_err,
@@ -908,19 +990,49 @@ def eclipse_window_mask(
     return np.isfinite(t) & ((d0 <= half_width) | (d5 <= half_width))
 
 
+#: Margin added on each side of a known transit / eclipse duration:
+#: ingress and egress times, ephemeris drift.
+ECLIPSE_WINDOW_MARGIN_MINUTES = 15.0
+
+
+def eclipse_half_width_phase(period: float, duration_d: float | None = None) -> float:
+    """Half width (phase) of the window around an eclipse.
+
+    With a known total duration (``duration_d``, days; T14 of a transit)
+    the window is half of it plus ``max(15 min, 10 % of the duration)``
+    on each side. Without it, :data:`ECLIPSE_WINDOW_PHASE`.
+    """
+    try:
+        duration = float(duration_d)
+    except (TypeError, ValueError):
+        duration = float("nan")
+    if not (np.isfinite(duration) and duration > 0 and np.isfinite(period) and period > 0):
+        return ECLIPSE_WINDOW_PHASE
+    margin = max(ECLIPSE_WINDOW_MARGIN_MINUTES / 1440.0, 0.1 * duration)
+    return min(0.5 * duration + margin, 0.25 * float(period)) / float(period)
+
+
 def _row_eclipse_windows(tbl: Table, ephemerides: dict | None) -> np.ndarray:
-    """Per row: inside a transit / eclipse window of its source's ephemeris
-    (``{id: (period_d, t0_bjd_tdb)}``, times from ``bjd_tdb``)."""
+    """Per row: inside a transit / eclipse window of its source's ephemeris.
+
+    ``ephemerides`` maps ids to ``(period_d, t0_bjd_tdb)`` or
+    ``(period_d, t0_bjd_tdb, duration_d)`` (see
+    :func:`eclipse_half_width_phase`); times from ``bjd_tdb``.
+    """
     n = len(tbl)
     inside = np.zeros(n, dtype=bool)
     if not ephemerides or n == 0 or "bjd_tdb" not in tbl.colnames:
         return inside
     ids = np.asarray(tbl["id"]).astype(int)
     bjd = np.asarray(tbl["bjd_tdb"], dtype=float)
-    for sid, (period, t0) in ephemerides.items():
+    for sid, entry in ephemerides.items():
+        period, t0 = float(entry[0]), float(entry[1])
+        duration = entry[2] if len(entry) > 2 else None
         m = ids == int(sid)
         if np.any(m):
-            inside[m] = eclipse_window_mask(bjd[m], float(period), float(t0))
+            inside[m] = eclipse_window_mask(
+                bjd[m], period, t0, eclipse_half_width_phase(period, duration)
+            )
     return inside
 
 
@@ -1112,7 +1224,7 @@ def add_color_index_rows(tbl: Table, color: str | None, phot: Table | None = Non
                 row["mag_err_sys"] = e_sys
             row["flux"] = np.nan
             row["flux_err"] = np.nan
-            for col in ("mag_inst", "mag_inst_err", *DIFFERENTIAL_FLOAT_COLUMNS):
+            for col in ("mag_inst", "mag_inst_err", *DIFFERENTIAL_FLOAT_COLUMNS, *OBSERVABLE_COLUMNS):
                 if col in row.colnames:
                     row[col] = np.nan
             if "is_ensemble" in row.colnames:
@@ -1202,12 +1314,16 @@ def build_light_curves_table_from_flux(
     outlier_sigma: float | None = 5.0,
     observatory_location=None,
     ephemerides: dict | None = None,
+    observables: dict[str, np.ndarray] | None = None,
 ) -> Table:
     """Long table from normalised ``(n_epochs, n_objects)`` relative fluxes.
 
     ``flux`` / ``flux_err`` come from
     :func:`~ost_photometry.analyze.post_processing.differential_light_curve.relative_flux_light_curves`;
     ``source_ids`` label the columns (the ids of the photometry tables).
+    ``observables`` maps ``fwhm`` / ``sky`` / ``x`` / ``y`` to arrays of the
+    same shape (see :func:`observables_from_photometry_tables`); missing
+    ones are NaN.
     """
     med = np.asarray(flux, dtype=float)
     std = np.abs(np.asarray(flux_err, dtype=float))
@@ -1232,6 +1348,11 @@ def build_light_curves_table_from_flux(
         if am.size != n_ep:
             am = np.full(n_ep, np.nan)
     nights = night_id_from_jd(jds)
+    obs: dict[str, np.ndarray] = {}
+    for name in OBSERVABLE_COLUMNS:
+        arr = None if observables is None else observables.get(name)
+        arr = None if arr is None else np.asarray(arr, dtype=float)
+        obs[name] = arr if arr is not None and arr.shape == med.shape else np.full(med.shape, np.nan)
     rows: list[Table] = []
     inst_mag, inst_err = instrumental_mag_from_flux(med, std)
     for j in range(n_obj):
@@ -1248,6 +1369,7 @@ def build_light_curves_table_from_flux(
                     "jd": jds,
                     "bjd_tdb": np.full(n_ep, np.nan),
                     "airmass": am,
+                    **{name: obs[name][:, j] for name in OBSERVABLE_COLUMNS},
                     "night_id": nights,
                     "mag": np.full(n_ep, np.nan),
                     "mag_err": np.full(n_ep, np.nan),
