@@ -29,6 +29,12 @@ import numpy as np
 import yaml
 from astropy.table import Table
 
+from ...camera_specs import (
+    PLACEHOLDER_READOUT_MODES,
+    ReadoutModeRule,
+    catalog_readout_modes,
+    parse_readout_mode_rules,
+)
 from ...wcs import solve_astap_copy
 from .classify import BIAS, DARK, FLAT, LIGHT, SPECTROSCOPY, UNKNOWN, classify_frames
 from .darks import (
@@ -138,6 +144,13 @@ class Overrides:
     no_stack_targets: list[str] = field(default_factory=list)
     #: Units reduced although their calibration is incomplete
     force_units: list[str] = field(default_factory=list)
+    #: Readout modes the headers do not name (MaxIm "Fast" / "Normal"):
+    #: ``[{camera, mode, from, until}, ...]``, see
+    #: :func:`~ost_photometry.camera_specs.parse_readout_mode_rules`
+    readout_modes: list[dict] = field(default_factory=list)
+
+    def readout_mode_rules(self) -> list[ReadoutModeRule]:
+        return parse_readout_mode_rules(self.readout_modes)
 
     @classmethod
     def from_mapping(cls, data: Mapping | None) -> Overrides:
@@ -155,6 +168,15 @@ class Overrides:
         out.frame_types = {str(k): str(v) for k, v in dict(out.frame_types).items()}
         out.no_stack_targets = [str(v) for v in out.no_stack_targets]
         out.force_units = [str(v) for v in out.force_units]
+        #   validated; kept as plain mappings so that the plan YAML stays readable
+        out.readout_modes = [
+            {"camera": r.camera, "mode": r.mode,
+             **({"from": f"{r.first_night[:4]}-{r.first_night[4:6]}-{r.first_night[6:]}"}
+                if r.first_night else {}),
+             **({"until": f"{r.last_night[:4]}-{r.last_night[4:6]}-{r.last_night[6:]}"}
+                if r.last_night else {})}
+            for r in parse_readout_mode_rules(out.readout_modes)
+        ]
         return out
 
 
@@ -333,19 +355,30 @@ def build_calibration_plan(
         )
 
     # 2. Electronic setups and nights
-    frames = add_electronic_ids(frames, temp_tolerance=settings.temp_tolerance)
+    frames = add_electronic_ids(frames, temp_tolerance=settings.temp_tolerance,
+                                readout_mode_rules=overrides.readout_mode_rules())
     assumed = np.asarray(frames["assumed_settings"]).astype(str)
     if np.any(assumed != ""):
         used = ~np.asarray(frames["excluded"]) & np.asarray(frames["downloaded"], dtype=bool)
+        per_mode: dict[str, int] = {}
         per_setting: dict[str, int] = {}
         for text in assumed[used & (assumed != "")]:
-            per_setting[text] = per_setting.get(text, 0) + 1
+            for item in text.split("; "):
+                target = per_mode if item.startswith("readout mode ") else per_setting
+                target[item] = target.get(item, 0) + 1
+        if per_mode:
+            report.append(
+                f"{sum(per_mode.values())} frame(s) without their readout mode in the header "
+                "(MaxIm placeholder or no READOUTM) got one: "
+                + ", ".join(f"{text} ({n})" for text, n in per_mode.items())
+                + " (calibration_groups.ecsv, column assumed_settings)")
         if per_setting:
             report.append(
                 f"{sum(per_setting.values())} frame(s) without gain / offset in the header "
                 "joined the only setup of their camera with these settings: "
                 + ", ".join(f"{text} ({n})" for text, n in per_setting.items())
                 + " (calibration_groups.ecsv, column assumed_settings)")
+    report.extend(frames.meta.get("readout_mode_notes", []))
     frames["camera"] = np.array([camera_id(dict(zip(frames.colnames, r, strict=True)))
                                  for r in frames], dtype=str)
     roles = np.asarray(frames["role"]).astype(str)
@@ -912,6 +945,12 @@ def missing_calibration_lines(table: Table, file_name: str = "missing_calibratio
         users = list(dict.fromkeys(u for row in rows for u in str(row["needed_for"]).split(";")
                                    if u))
         lines.append("    for " + ", ".join(users))
+        doubtful = list(dict.fromkeys(
+            s.replace("_", " ") for row in rows
+            for s in str(row["uncertain"] if "uncertain" in row.colnames else "").split(";") if s))
+        if doubtful:
+            lines.append("    uncertain from the headers: " + ", ".join(doubtful)
+                         + " (check before taking them)")
     if unknown:
         lines.append("  ?: not in the FITS headers of these frames; take them with the "
                      "camera's usual setting.")
@@ -1001,6 +1040,10 @@ _HEADER = """\
 #   rename_targets:   {target name or id: new name}
 #   no_stack_targets: [target name or id, ...]
 #   force_units:      [unit_id, ...]   reduce although calibration is incomplete
+#   readout_modes:    [{camera: qhy600m, mode: Extend Fullwell Mode-2CMS,
+#                       from: 2021-01-01, until: 2022-06-30}, ...]
+#                     readout mode of frames whose header does not name it
+#                     (MaxIm "Fast" / "Normal"); from / until optional (nights)
 #
 # Units with status 'incomplete' lack darks for some exposure times or a
 # flat of an accepted category (settings.accepted_flat_categories); those
@@ -1011,7 +1054,42 @@ _HEADER = """\
 #: Columns of :func:`missing_calibrations`.
 MISSING_COLUMNS = ("kind", "camera", "instrume", "telescope", "binning", "gain", "offset",
                    "readout_mode", "set_temp", "exptime", "n_frames", "required",
-                   "needed_for", "reason", "electronic_id")
+                   "uncertain", "needed_for", "reason", "electronic_id")
+
+#: Settings of :func:`missing_calibrations` that can be marked uncertain
+#: (column ``uncertain``).
+UNCERTAIN_SETTINGS = ("camera", "readout_mode", "gain", "offset", "set_temp")
+
+
+def uncertain_settings(setup: Mapping, camera: str) -> list[str]:
+    """Camera settings of a setup that the headers do not give reliably.
+
+    * missing gain / offset / set point (the sensor temperature stands in);
+    * a placeholder ``READOUTM`` ("Fast" / "Normal" / "Slow"): MaxIm DL
+      writes its exposure-tab setting instead of the QHY driver mode. Its
+      ``GAIN`` / ``OFFSET`` are the driver settings and stay trusted (the
+      conversion to electrons needs the mode, but taking darks does not);
+    * no ``READOUTM`` for a camera with selectable modes (catalogue);
+    * an unknown camera.
+
+    A readout mode assumed by the grouping (``overrides.readout_modes`` or
+    the bias level, column ``assumed_readout_mode``) counts as known.
+    """
+    out: list[str] = []
+    if not setup or not camera or camera == "unknown":
+        out.append("camera")
+    raw_mode = str(setup.get("readoutm", "") or "").strip()
+    assumed = str(setup.get("assumed_readout_mode", "") or "").strip()
+    placeholder = raw_mode.lower() in PLACEHOLDER_READOUT_MODES
+    if not assumed and (placeholder or (not raw_mode and catalog_readout_modes(camera))):
+        out.append("readout_mode")
+    if not math.isfinite(_float(setup.get("gain"))):
+        out.append("gain")
+    if not math.isfinite(_float(setup.get("offset"))):
+        out.append("offset")
+    if not math.isfinite(_float(setup.get("set_temp"))):
+        out.append("set_temp")
+    return out
 
 
 def missing_calibrations(
@@ -1029,7 +1107,10 @@ def missing_calibrations(
     listed for setups without one; it is required when a shorter exposure is
     covered only by that scaling (not by the exposure tolerance). The camera
     settings are copied from the headers (readout mode as the driver names
-    it), so the list can be turned into an acquisition plan (e.g. NINA).
+    it), so the list can be turned into an acquisition plan (e.g. NINA, or
+    OST_OCS via :func:`write_calibration_requests`). Column ``uncertain``
+    names the settings the headers do not give reliably
+    (:func:`uncertain_settings`, ``;``-separated).
     """
     setups: dict[str, dict] = {}
 
@@ -1089,18 +1170,21 @@ def missing_calibrations(
 
     table = Table(names=MISSING_COLUMNS,
                   dtype=(str, str, str, str, str, float, float, str, float, float, int, bool,
-                         str, str, str))
+                         str, str, str, str))
     for kind, eid, exptime, n_frames, required, users, reason in sorted(
             rows, key=lambda r: (r[1], r[0], r[2])):
         setup = setups.get(eid, {})
+        camera = camera_id(setup) if setup else eid.split("|")[0]
         table.add_row((
-            kind, camera_id(setup) if setup else eid.split("|")[0],
+            kind, camera,
             str(setup.get("instrume", "")), str(setup.get("telescop", "")),
             binning(setup) if setup else "", _float(setup.get("gain")),
-            _float(setup.get("offset")), str(setup.get("readoutm", "")),
+            _float(setup.get("offset")),
+            str(setup.get("assumed_readout_mode", "") or setup.get("readoutm", "")),
             _float(setup.get("set_temp")) if math.isfinite(_float(setup.get("set_temp")))
             else _float(setup.get("ccd_temp")),
-            exptime, n_frames, required, ";".join(users), reason, eid,
+            exptime, n_frames, required, ";".join(uncertain_settings(setup, camera)),
+            ";".join(users), reason, eid,
         ))
     return table
 

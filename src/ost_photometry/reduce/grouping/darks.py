@@ -10,12 +10,18 @@ the nearest night that covers their exposure times.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 from astropy.table import Table
 
-from ...camera_specs import UNKNOWN_READOUT_MODE
+from ...camera_specs import (
+    UNKNOWN_READOUT_MODE,
+    ReadoutModeRule,
+    assumed_readout_mode,
+    catalog_readout_modes,
+)
 from .classify import BIAS, DARK
 from .setup_keys import electronic_key, sensor_temperature, temperature_clusters
 
@@ -78,6 +84,137 @@ def _split_placeholder_labels(rows: list[dict], keys: list[str]) -> list[str]:
     return out
 
 
+def _unknown_mode(mode: str, camera: str) -> bool:
+    """Setup-key mode field that does not name the readout mode: a MaxIm
+    placeholder (``unknown``, ``unknown-fast`` after a label split) or no
+    ``READOUTM`` (``default``) for a camera with selectable modes."""
+    if mode == UNKNOWN_READOUT_MODE or mode.startswith(f"{UNKNOWN_READOUT_MODE}-"):
+        return True
+    return mode == "default" and bool(catalog_readout_modes(camera))
+
+
+def _apply_mode_rules(rows: list[dict], keys: list[str], rules: Sequence[ReadoutModeRule]
+                      ) -> tuple[list[str], list[str], list[str]]:
+    """``overrides.readout_modes``: the mode of a rule replaces an unknown one.
+
+    Returns the keys, per frame the assumption (``"readout mode ... "`` or
+    ``""``) and the assumed driver name (or ``""``).
+    """
+    out, texts, modes = list(keys), [""] * len(keys), [""] * len(keys)
+    if not rules:
+        return out, texts, modes
+    for i, key in enumerate(keys):
+        parts = key.split("|")
+        if len(parts) != 5 or not _unknown_mode(parts[2], parts[0]):
+            continue
+        rule = assumed_readout_mode(rules, parts[0], night_of(_float(rows[i].get("jd"))))
+        if rule is None:
+            continue
+        parts[2] = rule.key
+        out[i] = "|".join(parts)
+        texts[i] = f"readout mode {rule.mode} (overrides.readout_modes)"
+        modes[i] = rule.mode
+    return out, texts, modes
+
+
+@dataclass
+class _Level:
+    level: float
+    noise: float
+    source: str
+
+
+def _setup_level(rows: list[dict], idx: list[int]) -> _Level | None:
+    """Raw level of a setup's bias frames, else of its shortest darks
+    (frames excluded from the plan do not count)."""
+    def stats(members: list[int]) -> _Level | None:
+        values = [(_float(rows[i].get("stat_median")), _float(rows[i].get("stat_noise")))
+                  for i in members]
+        values = [(v, n) for v, n in values if math.isfinite(v)]
+        if not values:
+            return None
+        noises = [n for _v, n in values if math.isfinite(n)]
+        return _Level(float(np.median([v for v, _n in values])),
+                      float(np.median(noises)) if noises else float("nan"), "")
+
+    usable = [i for i in idx if not bool(rows[i].get("excluded", False))
+              and math.isfinite(_float(rows[i].get("stat_median")))]
+    found = stats([i for i in usable if str(rows[i].get("frame_type", "")) == BIAS])
+    if found is not None:
+        found.source = "bias"
+        return found
+    darks = [i for i in usable if str(rows[i].get("frame_type", "")) == DARK
+             and math.isfinite(_float(rows[i].get("exptime")))]
+    if not darks:
+        return None
+    shortest = min(_float(rows[i].get("exptime")) for i in darks)
+    tolerance = dark_exptime_tolerance(shortest, 0.5, 0.05)
+    found = stats([i for i in darks if abs(_float(rows[i].get("exptime")) - shortest) <= tolerance])
+    if found is not None:
+        found.source = f"{shortest:g} s darks"
+    return found
+
+
+def _match_modes_by_level(rows: list[dict], keys: list[str]
+                          ) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Setups with an unknown readout mode joined to the one known mode of
+    the same camera, binning, gain and offset whose raw level agrees.
+
+    The level is that of the bias frames, else of the shortest darks
+    (dark current is neglected). Levels agree within
+    :data:`LABEL_SPLIT_NOISE` times the frames' noise; the setup is joined
+    only when exactly one known mode agrees. Returns keys, assumptions,
+    assumed driver names and notes on setups left alone.
+    """
+    out, texts, modes = list(keys), [""] * len(keys), [""] * len(keys)
+    notes: list[str] = []
+    groups: dict[str, list[int]] = {}
+    for i, key in enumerate(keys):
+        groups.setdefault(key, []).append(i)
+    parts = {k: k.split("|") for k in groups}
+    for key, p in parts.items():
+        if len(p) != 5 or not _unknown_mode(p[2], p[0]):
+            continue
+        candidates = [q for q, r in parts.items()
+                      if len(r) == 5 and (r[0], r[1], r[3], r[4]) == (p[0], p[1], p[3], p[4])
+                      and not _unknown_mode(r[2], r[0])]
+        if not candidates:
+            continue
+        names = ", ".join(sorted(parts[q][2] for q in candidates))
+        own = _setup_level(rows, groups[key])
+        if own is None:
+            notes.append(f"setup {key}: readout mode not in the headers and no bias / darks "
+                         f"to compare with the known modes ({names}); set it in "
+                         "overrides.readout_modes")
+            continue
+        agree = []
+        for q in candidates:
+            other = _setup_level(rows, groups[q])
+            if other is None:
+                continue
+            noises = [n for n in (own.noise, other.noise) if math.isfinite(n)]
+            noise = float(np.median(noises)) if noises else float("nan")
+            if math.isfinite(noise) and noise > 0 and (
+                    abs(own.level - other.level) <= LABEL_SPLIT_NOISE * noise):
+                agree.append(q)
+        if len(agree) != 1:
+            why = ("several known modes have the same level" if agree
+                   else "no known mode has the same level")
+            notes.append(f"setup {key}: readout mode not in the headers, {why} "
+                         f"({own.source} {own.level:.0f} ADU; modes {names}); set it in "
+                         "overrides.readout_modes")
+            continue
+        target = agree[0]
+        labels = [str(rows[i].get("readoutm", "")).strip() for i in groups[target]]
+        labels = [label for label in labels if label]
+        raw = max(set(labels), key=labels.count) if labels else parts[target][2]
+        for i in groups[key]:
+            out[i] = target
+            texts[i] = f"readout mode {raw} (bias level)"
+            modes[i] = raw
+    return out, texts, modes, notes
+
+
 #: Gain and offset fields of :func:`electronic_key` (``g<gain>``, ``o<offset>``).
 _SETTING_NAMES = {3: "gain", 4: "offset"}
 
@@ -120,20 +257,34 @@ def _fill_unknown_settings(keys: list[str]) -> tuple[list[str], list[str]]:
             [mapping.get(k, (k, ""))[1] for k in keys])
 
 
-def add_electronic_ids(table: Table, *, temp_tolerance: float = 2.0) -> Table:
+def add_electronic_ids(table: Table, *, temp_tolerance: float = 2.0,
+                       readout_mode_rules: Sequence[ReadoutModeRule] = ()) -> Table:
     """Add ``electronic_id`` (setup key plus temperature cluster) and ``night``.
 
-    Placeholder readout labels are merged unless their bias levels differ
+    Readout modes the headers do not name (MaxIm placeholders, no
+    ``READOUTM`` for a camera with modes) come from ``readout_mode_rules``
+    (``overrides.readout_modes``) or, failing that, from the one known mode
+    of the same settings whose bias level agrees (:func:`_match_modes_by_level`;
+    columns ``assumed_settings``, ``assumed_readout_mode``; setups left alone
+    are listed in ``meta["readout_mode_notes"]``). Remaining placeholder
+    labels are merged unless their bias levels differ
     (:func:`_split_placeholder_labels`). Frames without gain / offset in the
     header join the setup of the other frames of their camera when that is
-    unambiguous (:func:`_fill_unknown_settings`; column
-    ``assumed_settings``).
+    unambiguous (:func:`_fill_unknown_settings`).
     """
     out = table.copy()
     rows = [dict(zip(out.colnames, r, strict=True)) for r in out]
-    keys = _split_placeholder_labels(rows, [electronic_key(r) for r in rows])
+    keys, mode_texts, modes = _apply_mode_rules(rows, [electronic_key(r) for r in rows],
+                                                readout_mode_rules)
+    keys = _split_placeholder_labels(rows, keys)
+    keys, level_texts, level_modes, notes = _match_modes_by_level(rows, keys)
     keys, assumed = _fill_unknown_settings(keys)
-    out["assumed_settings"] = np.array(assumed, dtype=str)
+    texts = ["; ".join(x for x in parts if x)
+             for parts in zip(mode_texts, level_texts, assumed, strict=True)]
+    out["assumed_settings"] = np.array(texts, dtype=str)
+    out["assumed_readout_mode"] = np.array([a or b for a, b in zip(modes, level_modes, strict=True)],
+                                           dtype=str)
+    out.meta["readout_mode_notes"] = notes
     temps = [sensor_temperature(r) for r in rows]
     ids = [""] * len(rows)
     for key in dict.fromkeys(keys):

@@ -18,7 +18,16 @@ from pathlib import Path
 from astropy.io import fits
 from astropy.table import Table
 
-from ..camera_specs import normalize_readout_mode
+from ..camera_specs import (
+    UNKNOWN_READOUT_MODE,
+    ReadoutModeRule,
+    assumed_readout_mode,
+    catalog_readout_modes,
+    night_of_jd,
+    normalize_camera_id,
+    normalize_instrument_name,
+    normalize_readout_mode,
+)
 from .cache import FileCache
 from .client import ArchiveClient, ArchiveError
 from .manifest import (
@@ -398,7 +407,34 @@ def _integer(row: dict, key: str, default: int) -> int:
     return int(value) if math.isfinite(value) else default
 
 
-def _setup_key(row: dict) -> tuple:
+def _camera_id(row: dict) -> str:
+    """Catalogue camera id of a frame (``qhy600m``), ``""`` if unknown."""
+    name = normalize_instrument_name(
+        str(row.get("instrume") or row.get("instrument_archive") or ""),
+        row.get("naxis1"), row.get("naxis2"), row.get("xbinning", 1), row.get("ybinning", 1))
+    return normalize_camera_id(name) or normalize_camera_id(
+        str(row.get("instrument_archive") or "")) or ""
+
+
+def _mode_unknown(mode: str, row: dict) -> bool:
+    """The header does not name the readout mode: a MaxIm placeholder, or no
+    ``READOUTM`` for a camera with selectable modes."""
+    return mode == UNKNOWN_READOUT_MODE or (
+        not mode and bool(catalog_readout_modes(_camera_id(row))))
+
+
+def _readout_mode(row: dict, rules: Sequence[ReadoutModeRule] = ()) -> str:
+    """Normalised readout mode; for frames without one the mode of the first
+    matching rule of ``overrides.readout_modes``."""
+    mode = normalize_readout_mode(str(row.get("readoutm") or "")) or ""
+    if rules and _mode_unknown(mode, row):
+        rule = assumed_readout_mode(rules, _camera_id(row), night_of_jd(row.get("jd")))
+        if rule is not None:
+            return rule.key
+    return mode
+
+
+def _setup_key(row: dict, rules: Sequence[ReadoutModeRule] = ()) -> tuple:
     """Camera, image size, binning, gain, offset and readout mode of a frame."""
     camera = str(row.get("instrument_archive") or row.get("instrume") or "").strip()
     gain, offset = _number(row, "gain"), _number(row, "offset")
@@ -410,7 +446,7 @@ def _setup_key(row: dict) -> tuple:
         _integer(row, "ybinning", _integer(row, "xbinning", 1)),
         gain if math.isfinite(gain) else -1.0,
         offset if math.isfinite(offset) else -1.0,
-        normalize_readout_mode(str(row.get("readoutm") or "")) or "",
+        _readout_mode(row, rules),
     )
 
 
@@ -446,8 +482,10 @@ def dark_needs(
     exptime_tolerance: float = 0.5,
     exptime_tolerance_fraction: float = 0.05,
     temp_tolerance: float = 2.0,
+    readout_mode_rules: Sequence[ReadoutModeRule] = (),
 ) -> list[DarkNeed]:
     """Exposure times of the downloaded science frames without a matching dark."""
+    rules = readout_mode_rules
     darks = [r for r in rows if r.get("local_path") and _row_is_dark(r)]
     needs: dict[tuple, DarkNeed] = {}
     for row in rows:
@@ -456,10 +494,10 @@ def dark_needs(
         exptime, temp = _number(row, "exptime"), _temperature(row)
         if not math.isfinite(exptime):
             continue
-        setup = _setup_key(row)
+        setup = _setup_key(row, rules)
         tolerance = exposure_tolerance(exptime, exptime_tolerance, exptime_tolerance_fraction)
         covered = any(
-            _setup_key(d) == setup
+            _setup_key(d, rules) == setup
             and abs(_number(d, "exptime") - exptime) <= tolerance
             and _same_temperature(temp, _temperature(d), temp_tolerance)
             for d in darks
@@ -478,15 +516,17 @@ def bias_needs(
     rows: Sequence[dict[str, object]],
     *,
     temp_tolerance: float = 2.0,
+    readout_mode_rules: Sequence[ReadoutModeRule] = (),
 ) -> list[DarkNeed]:
     """Setups of the downloaded science frames without any bias frame."""
+    rules = readout_mode_rules
     biases = [r for r in rows if r.get("local_path") and _row_is_bias(r)]
     needs: dict[tuple, DarkNeed] = {}
     for row in rows:
         if row.get("role") != ROLE_TARGET or not row.get("local_path"):
             continue
-        setup, temp = _setup_key(row), _temperature(row)
-        if any(_setup_key(b) == setup and _same_temperature(temp, _temperature(b), temp_tolerance)
+        setup, temp = _setup_key(row, rules), _temperature(row)
+        if any(_setup_key(b, rules) == setup and _same_temperature(temp, _temperature(b), temp_tolerance)
                for b in biases):
             continue
         key = (setup, round(temp) if math.isfinite(temp) else None)
@@ -509,6 +549,7 @@ def fetch_missing_calibrations(
     exptime_tolerance_fraction: float = 0.05,
     temp_tolerance: float = 2.0,
     max_runs: int = 3,
+    readout_mode_rules: Sequence[ReadoutModeRule] = (),
     progress: Callable[[int, int, str], None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
@@ -518,14 +559,21 @@ def fetch_missing_calibrations(
     frames of the run closest in time are downloaded (``role=calibration``);
     a run whose frames were taken in another readout mode (not known to the
     finder) is skipped and the next one tried, up to ``max_runs``.
+
+    Science frames whose header does not name the readout mode (MaxIm
+    "Fast" / "Normal") take the mode of ``readout_mode_rules``
+    (``overrides.readout_modes`` of the calibration plan). Without a rule
+    frames of any mode are accepted; ``2_classify_and_group.py`` keeps
+    those whose bias level matches.
     """
+    rules = readout_mode_rules
     needs: list[DarkNeed] = []
     if "dark" in kinds:
         needs += dark_needs(rows, exptime_tolerance=exptime_tolerance,
                             exptime_tolerance_fraction=exptime_tolerance_fraction,
-                            temp_tolerance=temp_tolerance)
+                            temp_tolerance=temp_tolerance, readout_mode_rules=rules)
     if "bias" in kinds:
-        needs += bias_needs(rows, temp_tolerance=temp_tolerance)
+        needs += bias_needs(rows, temp_tolerance=temp_tolerance, readout_mode_rules=rules)
     if not needs:
         return
     if not client.authenticated:
@@ -581,8 +629,9 @@ def fetch_missing_calibrations(
             records = [r for r in client.datafiles(run_pk=run_id) if int(r.get("pk", -1)) in ids]
             new_rows = [record_to_row(r, role=ROLE_CALIBRATION) for r in records]
             download_rows(client, new_rows, cache, report=report, progress=progress)
+            any_mode = _mode_unknown(mode, need.example)
             usable = [r for r in new_rows if r.get("local_path")
-                      and normalize_readout_mode(str(r.get("readoutm") or "")) == (mode or None)]
+                      and (any_mode or _readout_mode(r, rules) == mode)]
             run_name = by_run[run_id][0].get("observation_run") or run_id
             if usable:
                 rows.extend(usable)
@@ -591,6 +640,8 @@ def fetch_missing_calibrations(
                 report.dark_finder.append(
                     f"{need.describe()}: {len(usable)} frames from run {run_name} "
                     f"({distance(run_id):.0f} days away)"
+                    + (" of any readout mode (not in the light headers; step 2 keeps those "
+                       "whose bias level matches)" if any_mode else "")
                 )
                 break
             report.dark_finder.append(
@@ -619,6 +670,7 @@ def fetch_dataset(
     finder_kinds: Sequence[str] = ("dark", "bias"),
     exptime_tolerance: float = 0.5,
     exptime_tolerance_fraction: float = 0.05,
+    readout_mode_rules: Sequence[ReadoutModeRule] = (),
     progress: Callable[[int, int, str], None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> tuple[Table, FetchReport]:
@@ -631,6 +683,8 @@ def fetch_dataset(
     calibration window get them from the archive's dark finder
     (:func:`fetch_missing_calibrations`; ``finder_kinds``). Darks match
     within ``max(exptime_tolerance, exptime_tolerance_fraction * t)``.
+    ``readout_mode_rules`` (``overrides.readout_modes``) give the readout
+    mode of frames whose header does not name it.
     """
     report = FetchReport()
     rows = collect_records(
@@ -655,8 +709,8 @@ def fetch_dataset(
         fetch_missing_calibrations(
             client, rows, cache, report=report, kinds=finder_kinds,
             exptime_tolerance=exptime_tolerance,
-            exptime_tolerance_fraction=exptime_tolerance_fraction, progress=progress,
-            log=log,
+            exptime_tolerance_fraction=exptime_tolerance_fraction,
+            readout_mode_rules=readout_mode_rules, progress=progress, log=log,
         )
     return manifest_from_rows(rows), report
 

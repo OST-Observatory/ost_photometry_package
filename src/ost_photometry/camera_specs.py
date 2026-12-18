@@ -13,7 +13,10 @@ See ``data/camera_specs/README.md``.
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
@@ -612,3 +615,119 @@ def full_well_adu(camera: str, gain_setting: float | None, modes: list[str]) -> 
         if fw is not None and g is not None and g > 0:
             values.append(fw / g)
     return min(values) if values else None
+
+
+# ---------------------------------------------------------------------------
+# Readout modes the headers do not name (overrides.readout_modes)
+# ---------------------------------------------------------------------------
+
+#: JD of 2000-01-01 12:00 UT.
+_JD_2000 = 2451545.0
+
+
+def night_of_jd(jd: object) -> str:
+    """Night ``YYYYMMDD`` (date of the evening, split at 12:00 UT), ``""``
+    without a date. Same convention as the calibration grouping."""
+    from datetime import datetime, timedelta
+
+    try:
+        value = float(jd)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(value):
+        return ""
+    moment = datetime(2000, 1, 1, 12) + timedelta(days=value - _JD_2000)
+    return (moment - timedelta(hours=12)).strftime("%Y%m%d")
+
+
+def _night_label(value: object, name: str) -> str:
+    """``2021-03-01``, ``20210301`` or a YAML date -> ``20210301``."""
+    if value is None or value == "":
+        return ""
+    text = value.strftime("%Y%m%d") if hasattr(value, "strftime") else str(value).strip()
+    digits = text.replace("-", "")
+    if not re.fullmatch(r"\d{8}", digits):
+        raise ValueError(f"overrides.readout_modes: {name} {value!r} is no date (YYYY-MM-DD)")
+    return digits
+
+
+@dataclass(frozen=True)
+class ReadoutModeRule:
+    """Readout mode to assume where the header does not name it.
+
+    Applies to frames of ``camera`` whose ``READOUTM`` is a placeholder
+    (MaxIm DL's "Fast" / "Normal" / "Slow") or missing, taken in the nights
+    ``first_night`` .. ``last_night`` (``YYYYMMDD``, inclusive, empty: open).
+    ``mode`` is the driver name, e.g. ``Extend Fullwell Mode-2CMS``.
+    """
+
+    camera: str
+    mode: str
+    first_night: str = ""
+    last_night: str = ""
+
+    @property
+    def key(self) -> str:
+        """Normalised mode, as in the setup keys (``extend_fullwell_2cms``)."""
+        return normalize_readout_mode(self.mode) or ""
+
+    def applies(self, camera: str, night: str) -> bool:
+        if normalize_camera_id(camera) != self.camera:
+            return False
+        if self.first_night and (not night or night < self.first_night):
+            return False
+        return not (self.last_night and (not night or night > self.last_night))
+
+    def describe(self) -> str:
+        period = ""
+        if self.first_night or self.last_night:
+            period = f", nights {self.first_night or '...'}-{self.last_night or '...'}"
+        return f"{self.camera}: {self.mode}{period}"
+
+
+def parse_readout_mode_rules(data: object) -> list[ReadoutModeRule]:
+    """Rules from ``overrides.readout_modes``: a list of mappings with
+    ``camera``, ``mode`` and optional ``from`` / ``until`` (first / last
+    night, date of the evening). The mode must be one of the camera's
+    catalogue modes when the catalogue knows them."""
+    if not data:
+        return []
+    if isinstance(data, ReadoutModeRule):
+        return [data]
+    if not isinstance(data, (list, tuple)):
+        raise ValueError("overrides.readout_modes must be a list of {camera, mode, from, until}")
+    rules = []
+    for item in data:
+        if isinstance(item, ReadoutModeRule):
+            rules.append(item)
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(f"overrides.readout_modes: {item!r} is no mapping")
+        unknown = sorted(set(item) - {"camera", "mode", "from", "until"})
+        if unknown:
+            raise ValueError(f"overrides.readout_modes: unknown keys {unknown} "
+                             "(allowed: camera, mode, from, until)")
+        camera = normalize_camera_id(str(item.get("camera") or "")) or str(
+            item.get("camera") or "").strip().lower()
+        mode = str(item.get("mode") or "").strip()
+        if not camera or not mode:
+            raise ValueError(f"overrides.readout_modes: {item!r} needs camera and mode")
+        rule = ReadoutModeRule(camera, mode, _night_label(item.get("from"), "from"),
+                               _night_label(item.get("until"), "until"))
+        known = catalog_readout_modes(camera)
+        if rule.key == UNKNOWN_READOUT_MODE or (known and rule.key not in known):
+            raise ValueError(
+                f"overrides.readout_modes: {mode!r} is no readout mode of {camera}"
+                + (f" (known: {', '.join(known)})" if known else ""))
+        rules.append(rule)
+    return rules
+
+
+def assumed_readout_mode(
+    rules: Sequence[ReadoutModeRule], camera: str, night: str
+) -> ReadoutModeRule | None:
+    """First rule for a frame of ``camera`` in ``night``, or ``None``."""
+    for rule in rules:
+        if rule.applies(camera, night):
+            return rule
+    return None

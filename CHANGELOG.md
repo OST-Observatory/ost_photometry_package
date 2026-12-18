@@ -13,6 +13,34 @@ section of this file.
 
 ### Added
 
+- **Readout modes the headers do not name** (MaxIm DL's `Fast` / `Normal` /
+  `Slow` in `READOUTM` of QHY frames, or no `READOUTM` for a camera with
+  selectable modes): new override `readout_modes` in
+  `calibration_plan.yaml` (`[{camera, mode, from, until}]`,
+  `camera_specs.parse_readout_mode_rules`); otherwise such a setup joins the
+  one setup of the same camera, binning, gain and offset with a named mode
+  whose bias level agrees (bias, else the shortest darks; within 5 times the
+  noise). Columns `assumed_settings` / `assumed_readout_mode`, report notes
+  for setups left alone. The dark finder (`fetch_dataset`,
+  `fetch_missing_calibrations`, `dark_needs`, `bias_needs`:
+  `readout_mode_rules`) uses the rules and otherwise accepts darks of any
+  mode for these lights. So darks taken later in the right mode (e.g. by
+  OST_OCS) calibrate old MaxIm data.
+- **Calibration requests for OST_OCS**
+  (`reduce.grouping.requests.write_calibration_requests`, written by
+  `archive_pipeline/2_classify_and_group.py` as
+  `calibration_requests.json`): the bias / dark series of
+  `missing_calibrations` as a JSON request file (`ost-calibration-requests`,
+  `schemaVersion` 1; format in `ost_observatory_control_system`,
+  `docs/schnittstellen/kalibrierauftraege_v1.md`). OST_OCS takes them
+  unattended at the observatory. Unknown values are `null`, never NaN.
+- **Column `uncertain` in `missing_calibrations.ecsv`**
+  (`plan.uncertain_settings`) and a report line per setup: settings the
+  headers do not give reliably, i.e. missing gain / offset / set point,
+  MaxIm DL's `Fast` / `Normal` / `Slow` instead of the QHY readout mode
+  (its `GAIN` / `OFFSET` are the driver settings and stay trusted), no
+  `READOUTM` for a camera with selectable modes, an unknown camera. OST_OCS takes such
+  requests only after a person has corrected them.
 - **Sky gradients matched before stacking** (`stack_background`, default
   `"gradient"`; `ReduceConfig`, `run_reduction`, archive `StackSettings`,
   `combine_images(match_background="gradient")`): besides the sky level,

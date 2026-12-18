@@ -437,6 +437,13 @@ def test_incomplete_calibration_force_units_and_missing_list(dataset, tmp_path):
     row = missing[(missing["kind"] == "dark") & (missing["exptime"] == 60.0)][0]
     assert row["required"] and u1.unit_id in row["needed_for"] and row["n_frames"] == 20
     assert row["binning"] == "3x3" and row["readout_mode"] and row["camera"]
+    # MaxIm's "Normal" is no QHY readout mode; the synthetic camera is in no
+    # catalogue
+    assert row["uncertain"] == "camera;readout_mode"
+    from ost_photometry.reduce.grouping.plan import missing_calibration_lines
+
+    assert any("uncertain from the headers: camera, readout mode (check" in line
+               for line in missing_calibration_lines(missing))
 
     forced = build_calibration_plan(
         manifest, work_dir=tmp_path / "w", solver=PlanSolver(),
@@ -609,21 +616,24 @@ def test_report_lines_compact_and_missing_settings():
 
     table = Table(names=MISSING_COLUMNS,
                   dtype=(str, str, str, str, str, float, float, str, float, float, int, bool,
-                         str, str, str))
+                         str, str, str, str))
     table.add_row(("bias", "asi2600", "", "", "1x1", np.nan, np.nan, "Mode0", -10.0, 0.0, 50,
-                   False, "U01", "no bias", "asi2600|a"))
+                   False, "gain;offset", "U01", "no bias", "asi2600|a"))
     table.add_row(("dark", "asi2600", "", "", "1x1", np.nan, np.nan, "Mode0", -10.0, 120.0, 20,
-                   True, "U01", "no darks", "asi2600|a"))
+                   True, "gain;offset", "U01", "no darks", "asi2600|a"))
     table.add_row(("dark", "qhy600m", "", "", "2x2", 0.0, 0.0, "", np.nan, 50.0, 20,
-                   True, "MF_1;MF_2", "flat darks", "qhy600m|b"))
+                   True, "readout_mode;set_temp", "MF_1;MF_2", "flat darks", "qhy600m|b"))
     lines = missing_calibration_lines(table)
     assert lines[0] == ("Calibration frames still to take: 3 series for 2 camera setups "
                         "(missing_calibrations.ecsv):")
     assert lines[1] == "  setup asi2600 1x1, readout Mode0, gain ?, offset ?, -10 C"
     assert lines[2] == "    take 20 x 120 s darks, 50 x bias (recommended)"
     assert lines[3] == "    for U01"
-    assert lines[4] == "  setup qhy600m 2x2, gain 0, offset 0, ? C"
-    assert lines[6] == "    for MF_1, MF_2"
+    assert lines[4] == "    uncertain from the headers: gain, offset (check before taking them)"
+    assert lines[5] == "  setup qhy600m 2x2, gain 0, offset 0, ? C"
+    assert lines[7] == "    for MF_1, MF_2"
+    assert lines[8] == ("    uncertain from the headers: readout mode, set temp "
+                        "(check before taking them)")
     assert lines[-1].startswith("  ?: not in the FITS headers")
     assert "nan" not in "\n".join(lines)
     assert missing_calibration_lines(table[:0]) == []
