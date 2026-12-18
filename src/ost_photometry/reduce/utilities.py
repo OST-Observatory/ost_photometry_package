@@ -17,7 +17,6 @@ from astropy.table import Table
 from astropy.time import Time
 from photutils.detection import DAOStarFinder
 from photutils.psf import extract_stars
-from scipy.ndimage import median_filter
 
 from .. import calibration_parameters, checks, style, terminal_output
 from .. import utilities as base_utilities
@@ -881,7 +880,8 @@ def detect_outlier(
     Parameters
     ----------
     data
-        The data
+        The data, shape ``(n_quantities, n_elements)`` (e.g. the y and x
+        shifts of all frames).
 
     filter_window
         Width of the median filter window
@@ -895,15 +895,37 @@ def detect_outlier(
     Returns
     -------
 
-        Index of the elements along axis 0 that are below the threshold
+        Index of the elements along axis 1 whose summed absolute deviation
+        from the running median exceeds the threshold, shape ``(n, 1)``.
+        NaN elements (failed shift determinations) are never returned and
+        do not enter the running median of their neighbours.
     """
-    #   Calculate running median
-    run_median = median_filter(data, size=(1, filter_window))
+    values = np.asarray(data, dtype=float)
+    if values.ndim == 1:
+        values = values[np.newaxis, :]
+    n = values.shape[1]
+    if n == 0:
+        return np.empty((0, 1), dtype=np.int64)
+
+    #   Running median ignoring NaN (``median_filter`` lets a NaN corrupt
+    #   the windows around it and flagged good neighbours). Edges are
+    #   mirrored as in ``median_filter``'s default ``reflect`` mode. A window
+    #   longer than the series would only repeat mirrored frames and flag
+    #   the ends of a drifting short series.
+    window = min(max(int(filter_window), 1), n)
+    left = window // 2
+    right = window - 1 - left
+    padded = np.pad(values, ((0, 0), (left, right)), mode="symmetric")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, window, axis=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        run_median = np.nanmedian(windows, axis=-1)
 
     #   Difference compared to median and sum along axis 0
-    score = np.sum(np.abs(data - run_median), axis=0)
+    with np.errstate(invalid="ignore"):
+        score = np.sum(np.abs(values - run_median), axis=0)
 
-    #   Return outliers
+    #   Return outliers (NaN scores compare False)
     return np.argwhere(score > threshold)
 
 
@@ -928,10 +950,11 @@ def adjust_endian_compatibility(ccd_data: CCDData) -> CCDData:
         ccd_data.data = ccd_data.data.byteswap()
         ccd_data.data = ccd_data.data.view(ccd_data.data.dtype.newbyteorder())
 
-        u_img = ccd_data.uncertainty.array.byteswap()
-        u_img = u_img.view(u_img.dtype.newbyteorder())
+        if ccd_data.uncertainty is not None:
+            u_img = ccd_data.uncertainty.array.byteswap()
+            u_img = u_img.view(u_img.dtype.newbyteorder())
 
-        ccd_data.uncertainty = StdDevUncertainty(u_img)
+            ccd_data.uncertainty = StdDevUncertainty(u_img)
 
     return ccd_data
 

@@ -348,41 +348,29 @@ def own_image_cross_correlation(
     image_2_fft_cc = np.conj(image_2_fft)
     fft_cc = image_1_fft * image_2_fft_cc
     fft_cc = fft_cc / np.absolute(fft_cc)
-    # cc = np.fft.ifft2(fft_cc)
+    #   The forward transform of the cross-power spectrum peaks at minus the
+    #   shift (modulo the image size); the sign is undone on return.
     cc_matrix = np.fft.fft2(fft_cc)
     cc_matrix[0, 0] = 0.
 
-    #   Limit to allowed shift range
-    for i in range(maximum_shift_x, image_dimension_x - maximum_shift_x):
-        for j in range(0, image_dimension_y):
-            cc_matrix[j, i] = 0
-    for i in range(0, image_dimension_x):
-        for j in range(maximum_shift_y, image_dimension_y - maximum_shift_y):
-            cc_matrix[j, i] = 0
+    #   Limit to allowed shift range (shifts wrap around the image edges)
+    if maximum_shift_x < image_dimension_x - maximum_shift_x:
+        cc_matrix[:, maximum_shift_x:image_dimension_x - maximum_shift_x] = 0
+    if maximum_shift_y < image_dimension_y - maximum_shift_y:
+        cc_matrix[maximum_shift_y:image_dimension_y - maximum_shift_y, :] = 0
 
     #   Debug plot showing the cc matrix
     if debug:
         plots.cross_correlation_matrix(image_2, cc_matrix)
 
-    #   Find the maximum in cc to identify the shift
-    index_1, index_2 = np.unravel_index(cc_matrix.argmax(), cc_matrix.shape)
-
-    # if index_2 > image_dimension_x/2.:
-    # index_2 = (index_2-1)-image_dimension_x+1
-    # else:
-    # index_2 = index_2 - 1
-    # if index_1 > image_dimension_y/2.:
-    # index_1 = (index_1-1)-image_dimension_y+1
-    # else:
-    # index_1 = index_1 - 1
+    #   Find the maximum in cc to identify the shift. Until 2026-12 the
+    #   indices were moved by a further ±2 px, which misaligned every frame
+    #   by 2 px in both axes.
+    index_1, index_2 = np.unravel_index(cc_matrix.real.argmax(), cc_matrix.shape)
     if index_2 > image_dimension_x / 2.:
-        index_2 = index_2 - image_dimension_x - 2
-    else:
-        index_2 = index_2 + 2
+        index_2 = index_2 - image_dimension_x
     if index_1 > image_dimension_y / 2.:
-        index_1 = index_1 - image_dimension_y - 2
-    else:
-        index_1 = index_1 + 2
+        index_1 = index_1 - image_dimension_y
 
     return -index_1, -index_2
 
@@ -724,16 +712,20 @@ def astro_align(
         area_ratio = 1.0
     else:
         image_data = image_data * area_ratio
-    image_uncertainty = resample_uncertainty(
-        np.asarray(current_ccd.uncertainty.array, dtype=float),
-        source_mask,
-        _warp_linear,
-        area_ratio=area_ratio,
-    )
+    #   Frames without an uncertainty array (other software) stay without.
+    image_uncertainty = None
+    if current_ccd.uncertainty is not None:
+        image_uncertainty = resample_uncertainty(
+            np.asarray(current_ccd.uncertainty.array, dtype=float),
+            source_mask,
+            _warp_linear,
+            area_ratio=area_ratio,
+        )
 
     footprint_mask = np.asarray(footprint_mask, dtype=bool)
     footprint_mask |= ~np.isfinite(image_data)
-    footprint_mask |= ~np.isfinite(image_uncertainty)
+    if image_uncertainty is not None:
+        footprint_mask |= ~np.isfinite(image_uncertainty)
 
     def _warp_nearest(values: np.ndarray) -> np.ndarray:
         return warp(
@@ -760,7 +752,7 @@ def astro_align(
         mask=footprint_mask,
         meta=meta,
         unit=current_ccd.unit,
-        uncertainty=StdDevUncertainty(image_uncertainty),
+        uncertainty=None if image_uncertainty is None else StdDevUncertainty(image_uncertainty),
         wcs=getattr(reference_ccd, "wcs", None),
     )
     warn_if_mask_too_large(

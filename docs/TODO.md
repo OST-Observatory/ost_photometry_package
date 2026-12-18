@@ -187,16 +187,22 @@ starting drizzle.
    `aa_true` (and later drizzle) without copying the worker loop.
 
 4. **Thin the method zoo (P3).** Keep `aa_true` (default) and `wcs`.
-   `skimage` / `aa` stay as translation-only options. Mark `own` (slow
-   nested-loop FFT) and `flow` (bad for stacking) as not recommended /
+   `skimage` / `aa` stay as translation-only options. Mark `own` (FFT
+   phase correlation; the nested loops are gone) and `flow` (bad for stacking) as not recommended /
    explicit-only. Canonical names live in
    `ost_photometry.reduce.registration.SHIFT_METHODS`.
 
-5. **Tests (P2).** Trim, WCS-reproject and skipped-frame accounting
-   (`tests/test_alignment_accounting.py`) are covered. Missing:
-   `(dx, dy)` vs Python axes, `aa_true` on a synthetic shift, outlier
-   logic (`rm_outliers` / `filter_window`). Do not start drizzle while
-   these are open.
+5. **Tests — done** (`tests/test_registration_shifts.py`, synthetic star
+   fields). Shifts are `(dy, dx)` in Python axes, back onto the reference,
+   for `skimage`, `own` and `aa`; `aa` keeps sub-pixel shifts; trimmed
+   frames and `aa_true` (reference grid, reference WCS, uncovered edge
+   masked and NaN) put the stars on the same pixels; `align_image_main`
+   end to end. Bugs found and fixed: `own` misaligned every frame by 2 px
+   in both axes (a ±2 index correction); failed shifts (NaN) made the
+   running median of `detect_outlier` flag good neighbouring frames; a
+   window longer than the series flagged the ends of a drifting short
+   series; `aa_true` aborted the whole alignment on a frame without an
+   uncertainty array.
 
 ### Unify alignment backends (P2 pragmatic; P3 optional global grid)
 
@@ -838,9 +844,9 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 
 ## Suggested order
 
-1. **P1:** Light curves — residual follow-ups (sensor position via the alignment shift, joint fit over the observables). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
+1. **P2:** Light curves — residual follow-ups (sensor position via the alignment shift, joint fit over the observables). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
 2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
-3. **P2:** Registration — tests for `(dx, dy)` axes, `aa_true` on a synthetic shift and shift outliers. Skipped-frame reporting and the reference WCS after `aa_true` are done. Do **not** start drizzle while the tests are open.
+3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **P2:** Registration — backend protocol (`fit` → `apply` → YAML) and pragmatic unification: every method on the reference grid; drop `make_big_images` from the workflow; **keep** filter-then-inter-filter.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
 6. **P2:** Light curves — period search (Lomb–Scargle / BLS) from `light_curves.ecsv`; colour vs phase; simple \(\chi^2\) shape overlay.
