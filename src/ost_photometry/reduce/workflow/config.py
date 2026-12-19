@@ -59,6 +59,9 @@ class ReduceConfig:
     # from the star stack) in ``<output>/composite/``.
     moving_object_composite: bool = True
     shift_all: bool = False
+    # Crop the aligned frames / stacks to the box every frame covers; else
+    # the full reference grid with NaN-masked edges.
+    crop_to_common_coverage: bool = False
     exposure_time_tolerance: float = 0.5
     stack_method: str = "average"
     # Sky matching of the frames before stacking: "gradient" (level and

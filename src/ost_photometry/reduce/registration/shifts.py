@@ -7,14 +7,13 @@ from pathlib import Path
 import astroalign as aa
 import ccdproc as ccdp
 import numpy as np
-import yaml
+from astropy.io import fits
 from astropy.nddata import CCDData, StdDevUncertainty
 from skimage.registration import optical_flow_tvl1, phase_cross_correlation
 from skimage.transform import SimilarityTransform, warp
 
 from ... import style, terminal_output
-from ... import utilities as base_utilities
-from ...core.parallel import Executor
+from ...core.parallel import Executor, workers_for_memory
 from ...core.pixel_masks import (
     fill_masked_pixels,
     resample_mask,
@@ -24,7 +23,7 @@ from ...core.pixel_masks import (
 from ...terminal_output import print_to_terminal
 from .. import plots, utilities
 from ..storage import cast_like
-from .accounting import ApplyResult, apply_ok, apply_skipped, exception_note
+from .accounting import ApplyResult, apply_ok
 from .trim import trim_image
 from .wcs_align import AREA_RATIO_TOLERANCE, scale_noise_keywords
 
@@ -161,50 +160,20 @@ def apply_optical_flow(
         The instrument used
         Default is ``None``.
     """
-    #   Get image data
-    current_image_ccd = CCDData.read(current_image_name)
+    from .backends import OpticalFlowBackend, align_frame
 
-    #   Trim images
-    reference_image_ccd = CCDData.read(reference_image_name)
-    try:
-        output_image = optical_flow_align(
-            reference_image_ccd,
-            current_image_ccd,
-        )
-    except ValueError as e:
-        terminal_output.print_to_terminal(
-            f"WARNING: Failed to calculate image offset for image"
-            f" {current_image_name} with ERROR code: \n\n {e} \n Skip file.",
-            style_name='WARNING',
-            indent=2,
-        )
-        return apply_skipped(current_image_name, exception_note(e))
-
-    #   Reset the device as it may have been updated
-    if instrument is not None and instrument != '':
-        output_image.meta['INSTRUME'] = instrument
-
-    #   Add Header keyword to mark the file as trimmed
-    output_image.meta['trimmed'] = True
-    if rm_enlarged_keyword:
-        output_image.meta.remove('enlarged')
-
-    #   Get file name
-    file_name = Path(current_image_name).name
-
-    if modify_file_name:
-        #   Get filter
-        filter_ = output_image.meta['filter']
-
-        #   Define name and write trimmed image to disk
-        file_name = 'combined_trimmed_filter_{}.fit'.format(
-            filter_.replace("''", "p")
-        )
-
-    #   Write trimmed image to disk (keeping the input's float type)
-    cast_like(output_image, current_image_ccd)
-    output_image.write(output_path / file_name, overwrite=True)
-    return apply_ok(current_image_name)
+    result, _written = align_frame(
+        OpticalFlowBackend(),
+        str(current_image_name),
+        str(reference_image_name),
+        None,
+        Path(output_path),
+        Path(output_path),
+        modify_file_name=modify_file_name,
+        rm_enlarged_keyword=rm_enlarged_keyword,
+        instrument=instrument,
+    )
+    return result
 
 
 def apply_astro_align(
@@ -247,56 +216,21 @@ def apply_astro_align(
         If ``True'', only the transformation matrix is saved, not the transformed image itself.
         Default is ``False``.
     """
-    #   Get image data
-    current_image_ccd = CCDData.read(current_image_name)
-    reference_image_ccd = CCDData.read(reference_image_name)
+    from .backends import AstroAlignBackend, align_frame
 
-    #   Trim images
-    try:
-        output_image, similarity_transforma = astro_align(
-            reference_image_ccd,
-            current_image_ccd,
-        )
-    except (aa.MaxIterError, TypeError, ValueError) as e:
-        terminal_output.print_to_terminal(
-            f"WARNING: Failed to calculate image offset for image"
-            f" {current_image_name} with ERROR code: \n\n {e} \n Skip file.",
-            style_name='WARNING',
-            indent=2,
-        )
-        return apply_skipped(current_image_name, exception_note(e))
-
-    #   Get file name
-    file_name = Path(current_image_name).name
-
-    if modify_file_name:
-        #   Get filter
-        filter_ = output_image.meta['filter']
-
-        #   Define name and write trimmed image to disk
-        file_name = 'combined_trimmed_filter_{}.fit'.format(
-            filter_.replace("''", "p")
-        )
-
-    if not save_only_transformation:
-        #   Reset the instrument as it may have been updated
-        if instrument is not None and instrument != '':
-            output_image.meta['INSTRUME'] = instrument
-
-        #   Add Header keyword to mark the file as trimmed
-        output_image.meta['trimmed'] = True
-        if rm_enlarged_keyword:
-            output_image.meta.remove('enlarged')
-
-        #   Write trimmed image to disk (keeping the input's float type)
-        cast_like(output_image, current_image_ccd)
-        output_image.write(output_path / file_name, overwrite=True)
-
-    #   Save similarity transformation matrix
-    base_name = base_utilities.get_basename(file_name)
-    with open(output_path_transformation / f'{base_name}.yaml', 'w') as file:
-        yaml.dump(similarity_transforma.params.tolist(), file)
-    return apply_ok(current_image_name)
+    result, _written = align_frame(
+        AstroAlignBackend(),
+        str(current_image_name),
+        str(reference_image_name),
+        None,
+        Path(output_path),
+        Path(output_path_transformation),
+        modify_file_name=modify_file_name,
+        rm_enlarged_keyword=rm_enlarged_keyword,
+        instrument=instrument,
+        save_only_transformation=save_only_transformation,
+    )
+    return result
 
 
 def own_image_cross_correlation(
@@ -549,7 +483,7 @@ def calculate_xy_image_shifts(
     Parameters
     ----------
     image_file_collection
-        Image file collection
+        Image file collection, or a list of file paths
 
     id_reference_image
         Number of the reference image
@@ -575,11 +509,12 @@ def calculate_xy_image_shifts(
     flip_necessary
         Flip necessary to account for pier flips
     """
-    #   Number of images
-    n_files = len(image_file_collection.files)
+    #   A collection or a plain list of paths
+    files = list(getattr(image_file_collection, "files", image_file_collection))
+    n_files = len(files)
 
     #   Get reference image file name
-    reference_file_name = image_file_collection.files[id_reference_image]
+    reference_file_name = files[id_reference_image]
 
     #   Prepare an array for the shifts
     image_shift = np.zeros((2, n_files))
@@ -593,15 +528,31 @@ def calculate_xy_image_shifts(
     )
     terminal_output.print_to_terminal(
         f'\t{id_reference_image}\t{0:+.1f}\t{0:+.1f}\t'
-        f'{reference_file_name.split("/")[-1]}',
+        f'{Path(reference_file_name).name}',
         indent=0,
     )
+
+    #   The masked phase correlation of skimage works on complex arrays of
+    #   twice the image size: about 0.5 kB per pixel and worker (7.3 GB for
+    #   a 4788 x 3194 QHY600 frame). Fewer workers than cores if needed.
+    if correlation_method == 'skimage':
+        header = fits.getheader(reference_file_name)
+        n_pixels = int(header.get('NAXIS1', 0)) * int(header.get('NAXIS2', 0))
+        n_workers = workers_for_memory(n_cores_multiprocessing, 500.0 * n_pixels)
+        if n_cores_multiprocessing is not None and 0 < n_workers < n_cores_multiprocessing:
+            terminal_output.print_to_terminal(
+                f"skimage shifts: {n_workers} worker(s) instead of "
+                f"{n_cores_multiprocessing} (about {500.0 * n_pixels / 1e9:.1f} GB "
+                f"per worker)",
+                indent=1,
+            )
+        n_cores_multiprocessing = n_workers
 
     #   Initialize multiprocessing object
     executor = Executor(n_cores_multiprocessing)
 
     #   Calculate image shifts
-    for i, current_file_name in enumerate(image_file_collection.files):
+    for i, current_file_name in enumerate(files):
         if i != id_reference_image:
             executor.schedule(
                 calculate_xy_image_shifts_core,
@@ -785,7 +736,10 @@ def optical_flow_align(
     #   Prepare data, mask, and uncertainty arrays
     current_data = current_ccd_object.data
     current_mask = current_ccd_object.mask
-    current_uncertainty = current_ccd_object.uncertainty.array
+    current_uncertainty = (
+        None if current_ccd_object.uncertainty is None
+        else current_ccd_object.uncertainty.array
+    )
 
     #   Compute optical flow
     flow_v, flow_u = optical_flow_tvl1(reference_ccd_object.data, current_data)
@@ -799,21 +753,18 @@ def optical_flow_align(
     )
 
     #   Registrate image data, mask, and uncertainty
-    image_out_data = warp(
-        current_data,
-        np.array([row_coordinates + flow_v, column_coordinates + flow_u]),
-        mode='edge',
-    )
-    image_out_mask = warp(
-        current_mask,
-        np.array([row_coordinates + flow_v, column_coordinates + flow_u]),
-        mode='edge',
-    )
-    image_out_uncertainty = warp(
-        current_uncertainty,
-        np.array([row_coordinates + flow_v, column_coordinates + flow_u]),
-        mode='edge',
-    )
+    coordinates = np.array([row_coordinates + flow_v, column_coordinates + flow_u])
+    image_out_data = warp(current_data, coordinates, mode='edge')
+    image_out_mask = None
+    if current_mask is not None:
+        image_out_mask = warp(
+            np.asarray(current_mask, dtype=float), coordinates, mode='edge', order=0,
+        ) > 0.5
+    image_out_uncertainty = None
+    if current_uncertainty is not None:
+        image_out_uncertainty = StdDevUncertainty(
+            warp(current_uncertainty, coordinates, mode='edge')
+        )
 
     #   Build new CCDData object
     return CCDData(
@@ -821,5 +772,5 @@ def optical_flow_align(
         mask=image_out_mask,
         meta=current_ccd_object.meta,
         unit=current_ccd_object.unit,
-        uncertainty=StdDevUncertainty(image_out_uncertainty),
+        uncertainty=image_out_uncertainty,
     )

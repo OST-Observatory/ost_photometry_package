@@ -13,6 +13,21 @@ section of this file.
 
 ### Added
 
+- **Option `crop_to_common_coverage`** (`reduce_main`, `ReduceConfig`,
+  `align_images`, `align_image_main`; default `False`): crops the aligned
+  frames of each alignment group (per filter, the stacks across filters,
+  or all frames with `shift_all`) to the largest box every frame covers,
+  shifts the WCS and records the box in header `CROPCOV`. NGC 7789 (N2,
+  `aa_true`): 4788×3194 -> 4783×3188 px after both stages, no NaN.
+- **Light curve residuals vs observables**: `light_curves.ecsv` gets
+  `fwhm`, `sky`, `x` and `y` per row (frame of the row's filter); new
+  diagnostic sheet `residuals_vs_observables_<name>_<filter>` with the
+  residual of the differential curve of the object and of a check star vs
+  airmass, FWHM, sky, x, y and time (Theil–Sen slopes, Spearman ρ; option
+  `plot_light_curve_residuals`, default on). Objects of interest take an
+  optional `transit_duration` (hours, T14) for the eclipse window; the
+  ±0.05-phase default covered the whole HAT-P-20 night.
+
 - **Readout modes the headers do not name** (MaxIm DL's `Fast` / `Normal` /
   `Slow` in `READOUTM` of QHY frames, or no `READOUTM` for a camera with
   selectable modes): new override `readout_modes` in
@@ -146,6 +161,27 @@ section of this file.
 
 ### Changed
 
+- **Registration: one backend contract for every method**
+  (`reduce.registration.backends`): each `shift_method` is an
+  `AlignmentBackend` (`prepare`: shifts or plate solutions, frames that
+  fail are skipped up front; `apply`: frame on the reference grid plus a
+  `FrameTransform`), and one worker (`align_frame`) writes the frame and a
+  YAML per frame with the same keys for every method (`method`, `source`,
+  `reference`, `dx_pix`, `dy_pix`, 3×3 `matrix`, `flip`, extras); header
+  `ALIGNMTH`. The old `apply_*` functions are thin wrappers.
+- **Every method puts the frames on the reference pixel grid**: the
+  translation methods (`own`, `skimage`, `aa`) no longer trim to the
+  overlap but write the reference shape and WCS with NaN, masked pixels
+  where a frame has no data (`skimage` / `own` move by whole pixels without
+  resampling, `aa` sub-pixel, bilinear). `reduce_main` no longer pads the
+  stacks with `make_big_images` before aligning them across filters (the
+  helper stays). Use `crop_to_common_coverage=True` for the trimmed
+  frames of before.
+- **`skimage` shift workers are limited by the available memory**
+  (`core.parallel.workers_for_memory`): the masked phase correlation needs
+  about 7.6 GB per worker on a full QHY600 frame; four workers ran a 62 GB
+  machine out of memory and the run ended without an error message.
+
 - **Calibration plan report** (archive pipeline step 2, `grouping_report.txt`):
   starts with how many lights are reduced; units grouped as ready, partly
   complete and waiting for calibration frames, each with what is missing
@@ -190,6 +226,20 @@ section of this file.
   over-exposed light / flat stays `saturated`.
 
 ### Fixed
+
+- **Aligning the filter stacks deleted the results** (`align_images`,
+  N2 two-pass with `aa_true` / `wcs` and without `debug`): the input
+  directory was removed after alignment, but the stacks are aligned inside
+  the output directory. The input is no longer removed when it is the
+  output directory or one of its parents.
+- **`shift_method="own"` misaligned every frame by 2 px** in both axes (an
+  index correction of ±2); stacks made with `own` were blurred.
+- **Failed shifts flagged good frames as outliers**: NaN shifts entered the
+  running median of `detect_outlier`, and a window longer than the series
+  flagged the ends of a drifting short series. Failed frames are now
+  skipped and reported.
+- **`aa_true` stopped the whole alignment** on a frame without an
+  uncertainty array.
 
 - **Sensor temperature of ZWO ASIImg frames** (`manifest.asiimg_temperature`):
   ASIImg writes `CCD-TEMP = 0`; the temperature now comes from the file

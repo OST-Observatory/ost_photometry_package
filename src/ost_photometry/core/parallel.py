@@ -22,6 +22,36 @@ from .. import terminal_output
 POOL_CONTEXT = mp.get_context("spawn")
 
 
+def available_memory_bytes() -> int | None:
+    """``MemAvailable`` from ``/proc/meminfo``; ``None`` when unknown."""
+    try:
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def workers_for_memory(
+    process_num: int | None, bytes_per_worker: float, *, fraction: float = 0.6,
+) -> int:
+    """Number of workers whose peak memory fits into the available memory.
+
+    ``process_num`` as for :class:`Executor` (``None`` / ``<= 0``: half the
+    logical CPUs). At most ``fraction`` of the available memory is planned
+    for the workers; at least one worker. Unknown memory: unchanged.
+    """
+    if process_num is None or process_num <= 0:
+        process_num = int(mp.cpu_count() / 2)
+    process_num = max(1, process_num)
+    available = available_memory_bytes()
+    if available is None or bytes_per_worker <= 0:
+        return process_num
+    return max(1, min(process_num, int(fraction * available // bytes_per_worker)))
+
+
 def start_plot_process(
     target,
     args: tuple[Any, ...] = (),

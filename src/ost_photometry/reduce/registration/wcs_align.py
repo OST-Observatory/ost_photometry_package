@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import yaml
 from astropy.io import fits
 from astropy.nddata import CCDData, StdDevUncertainty
 from astropy.wcs import WCS
@@ -15,8 +14,7 @@ from ... import utilities as base_utilities
 from ...core.pixel_masks import warn_if_mask_too_large
 from ...fits_headers import update_path, wcs_from_header
 from ...wcs import find_wcs_for_image, wcs_maps_distinct_sky_positions
-from ..storage import cast_like
-from .accounting import ApplyResult, apply_ok, apply_skipped, exception_note
+from .accounting import ApplyResult, exception_note
 
 
 def celestial_wcs_from_ccd(ccd: CCDData) -> WCS | None:
@@ -350,6 +348,73 @@ def scale_noise_keywords(meta, area_ratio: float) -> None:
     meta["PIXAREAR"] = (k, "Pixel area ratio of the resampling (new/old)")
 
 
+def reproject_onto_reference(
+    current_image_name: str | Path,
+    reference_image_name: str | Path,
+    *,
+    wcs_method: str = "astap",
+    force_wcs_determination: bool = False,
+    solve_dir: str | Path | None = None,
+) -> tuple[CCDData, float, float]:
+    """One frame reprojected onto the reference grid and its ``(dx, dy)``.
+
+    Solves missing plate solutions first (``solve_dir``: working directory
+    of the solver, default the frame's directory). Raises
+    :class:`~ost_photometry.reduce.registration.backends.AlignmentFailed`
+    when a frame cannot be aligned.
+    """
+    from .backends import AlignmentFailed
+
+    current_path = Path(current_image_name)
+    reference_path = Path(reference_image_name)
+    solve_dir = Path(solve_dir) if solve_dir is not None else current_path.parent
+
+    if not ensure_celestial_wcs_on_fits(
+        current_path, solve_dir, wcs_method=wcs_method, force=force_wcs_determination,
+    ):
+        raise AlignmentFailed("no celestial WCS")
+    if not ensure_celestial_wcs_on_fits(
+        reference_path, solve_dir, wcs_method=wcs_method, force=force_wcs_determination,
+    ):
+        terminal_output.print_to_terminal(
+            f"Reference image has no WCS ({reference_path.name}); cannot "
+            "align with shift_method='wcs'.",
+            indent=2,
+            style_name="WARNING",
+        )
+        raise AlignmentFailed("reference has no celestial WCS")
+
+    current_ccd = CCDData.read(current_path)
+    reference_ccd = CCDData.read(reference_path)
+    src_wcs = celestial_wcs_from_ccd(current_ccd)
+    dst_wcs = celestial_wcs_from_ccd(reference_ccd)
+    if src_wcs is None or dst_wcs is None:
+        raise AlignmentFailed("missing celestial WCS after solve")
+
+    if current_path.resolve() == reference_path.resolve():
+        return current_ccd, 0.0, 0.0
+    try:
+        output_image = reproject_ccd_onto_wcs(
+            current_ccd,
+            dst_wcs,
+            tuple(int(n) for n in reference_ccd.data.shape),
+        )
+    except (ValueError, TypeError, ImportError) as exc:
+        raise AlignmentFailed(exception_note(exc)) from exc
+    dx, dy = pixel_offset_on_reference(src_wcs, current_ccd.data.shape, dst_wcs)
+    warn_if_mask_too_large(
+        getattr(output_image, "mask", None),
+        label=f"WCS align {current_path.name}",
+        footprint=~np.isfinite(np.asarray(output_image.data, dtype=float)),
+    )
+    terminal_output.print_to_terminal(
+        f"WCS align {current_path.name}: dx={dx:+.2f} pix, dy={dy:+.2f} pix",
+        indent=2,
+        style_name="DETAIL",
+    )
+    return output_image, float(dx), float(dy)
+
+
 def apply_wcs_align(
     current_image_name: str,
     reference_image_name: str,
@@ -366,115 +431,32 @@ def apply_wcs_align(
     """Reproject one science frame onto the reference image WCS and write it.
 
     Returns ``(basename, success, note)`` for the alignment accounting.
+    Same as ``shift_method='wcs'`` in
+    :func:`~ost_photometry.reduce.registration.align.align_image_main`.
     """
-    current_path = Path(current_image_name)
-    reference_path = Path(reference_image_name)
-    output_path = Path(output_path)
-    output_path_transformation = Path(output_path_transformation)
+    from .backends import WcsBackend, align_frame
 
-    if not ensure_celestial_wcs_on_fits(
-        current_path,
-        output_path,
-        wcs_method=wcs_method,
-        force=force_wcs_determination,
-    ):
-        return apply_skipped(current_path, "no celestial WCS")
-    if not ensure_celestial_wcs_on_fits(
-        reference_path,
-        output_path,
-        wcs_method=wcs_method,
-        force=force_wcs_determination,
-    ):
-        terminal_output.print_to_terminal(
-            f"Reference image has no WCS ({reference_path.name}); cannot "
-            "align with shift_method='wcs'.",
-            indent=2,
-            style_name="WARNING",
-        )
-        return apply_skipped(current_path, "reference has no celestial WCS")
-
-    current_ccd = CCDData.read(current_image_name)
-    reference_ccd = CCDData.read(reference_image_name)
-    src_wcs = celestial_wcs_from_ccd(current_ccd)
-    dst_wcs = celestial_wcs_from_ccd(reference_ccd)
-    if src_wcs is None or dst_wcs is None:
-        terminal_output.print_to_terminal(
-            f"Missing celestial WCS after solve ({current_path.name}); skip.",
-            indent=2,
-            style_name="WARNING",
-        )
-        return apply_skipped(current_path, "missing celestial WCS after solve")
-
-    same_file = current_path.resolve() == reference_path.resolve()
-    if same_file:
-        output_image = current_ccd
-        dx, dy = 0.0, 0.0
-    else:
-        try:
-            output_image = reproject_ccd_onto_wcs(
-                current_ccd,
-                dst_wcs,
-                tuple(int(n) for n in reference_ccd.data.shape),
-            )
-        except (ValueError, TypeError, ImportError) as exc:
-            terminal_output.print_to_terminal(
-                f"WCS reproject failed for {current_path.name}: {exc}. Skip.",
-                indent=2,
-                style_name="WARNING",
-            )
-            return apply_skipped(current_path, exception_note(exc))
-        dx, dy = pixel_offset_on_reference(
-            src_wcs,
-            current_ccd.data.shape,
-            dst_wcs,
-        )
-
-    warn_if_mask_too_large(
-        getattr(output_image, "mask", None),
-        label=f"WCS align {current_path.name}",
-        footprint=~np.isfinite(np.asarray(output_image.data, dtype=float)),
+    backend = WcsBackend(wcs_method, force_wcs_determination)
+    backend.solve_dir = Path(output_path)
+    result, _written = align_frame(
+        backend,
+        str(current_image_name),
+        str(reference_image_name),
+        None,
+        Path(output_path),
+        Path(output_path_transformation),
+        modify_file_name=modify_file_name,
+        rm_enlarged_keyword=rm_enlarged_keyword,
+        instrument=instrument,
+        save_only_transformation=save_only_transformation,
     )
-
-    file_name = current_path.name
-    if modify_file_name:
-        filter_ = output_image.meta["filter"]
-        file_name = "combined_trimmed_filter_{}.fit".format(
-            str(filter_).replace("''", "p")
-        )
-
-    if not save_only_transformation:
-        if instrument is not None and instrument != "":
-            output_image.meta["INSTRUME"] = instrument
-        output_image.meta["trimmed"] = True
-        output_image.meta["ALIGNMTH"] = "wcs"
-        if rm_enlarged_keyword and "enlarged" in output_image.meta:
-            output_image.meta.remove("enlarged")
-        cast_like(output_image, current_ccd)
-        output_image.write(output_path / file_name, overwrite=True)
-
-    base_name = base_utilities.get_basename(file_name)
-    with open(output_path_transformation / f"{base_name}.yaml", "w") as file:
-        yaml.dump(
-            {
-                "method": "wcs",
-                "dx_pix": dx,
-                "dy_pix": dy,
-                "source": current_path.name,
-                "reference": reference_path.name,
-            },
-            file,
-        )
-    terminal_output.print_to_terminal(
-        f"WCS align {current_path.name}: dx={dx:+.2f} pix, dy={dy:+.2f} pix",
-        indent=2,
-        style_name="DETAIL",
-    )
-    return apply_ok(current_path)
+    return result
 
 
 __all__ = [
     "WCS_DONOR_ATTEMPTS",
     "apply_wcs_align",
+    "reproject_onto_reference",
     "celestial_wcs_from_ccd",
     "ensure_celestial_wcs_on_fits",
     "fits_has_celestial_wcs",

@@ -104,6 +104,7 @@ def test_alignment_rescues_unsolved_frames_and_skips_the_rest(tmp_path, monkeypa
     from astropy.nddata import CCDData
 
     from ost_photometry.reduce.registration import align as align_mod
+    from ost_photometry.reduce.registration import wcs_align
     from ost_photometry.reduce.registration.wcs_align import fits_has_celestial_wcs
 
     rng = np.random.default_rng(6)
@@ -134,7 +135,7 @@ def test_alignment_rescues_unsolved_frames_and_skips_the_rest(tmp_path, monkeypa
         calls.append(str(path))
         return fits_has_celestial_wcs(path)
 
-    monkeypatch.setattr(align_mod, "ensure_celestial_wcs_on_fits", no_astap)
+    monkeypatch.setattr(wcs_align, "ensure_celestial_wcs_on_fits", no_astap)
     (tmp_path / "out").mkdir()
     result = align_mod.align_images(
         light, tmp_path / "out", ["LIGHT"], reference_image_index=0, shift_method="wcs",

@@ -162,8 +162,8 @@ filter-to-filter stacks, or as a fallback when astroalign fails.
 
 Do **not** run ASTAP twice: alignment writes WCS onto the reduced frames;
 ``find_wcs_of_all_images`` is skipped after ``shift_method="wcs"`` unless
-``force_wcs_determination``. ``make_big_images`` is skipped for ``wcs``
-(same as ``aa_true``). Keep ``aa_true`` for N2 cluster stacks unless WCS
+``force_wcs_determination``. Like every method, ``wcs`` writes the
+reference pixel grid. Keep ``aa_true`` for N2 cluster stacks unless WCS
 align is clearly better on that dataset.
 
 ### Registration follow-ups (P2)
@@ -181,10 +181,14 @@ starting drizzle.
    **reference WCS** onto the warped `CCDData`; skipped frames are reported
    (item 1). Only the tests in item 5 remain before drizzle.
 
-3. **Dispatcher duplication (P2).** `align_image_main` is a long
-   `if`/`elif` with repeated `Executor` boilerplate. A small backend
-   protocol (`fit` → `apply` → diagnostic YAML) would unify `wcs` and
-   `aa_true` (and later drizzle) without copying the worker loop.
+3. **Dispatcher duplication — done.** `registration/backends.py`: every
+   method is an `AlignmentBackend` with `prepare` (shifts, plate solutions,
+   frames skipped up front) and `apply` (frame on the reference grid plus a
+   `FrameTransform`). `align_frame` is the one worker; it writes the frame
+   (header `ALIGNMTH`) and one YAML per frame with the same keys for every
+   method (`method`, `source`, `reference`, `dx_pix`, `dy_pix`, 3×3
+   `matrix` or `null` for `flow`, `flip`, extras). The old `apply_*`
+   functions are thin wrappers.
 
 4. **Thin the method zoo (P3).** Keep `aa_true` (default) and `wcs`.
    `skimage` / `aa` stay as translation-only options. Mark `own` (FFT
@@ -218,7 +222,24 @@ Today there are **two backend families** and **two workflow stages**.
 Translation-only methods (`aa`, `skimage`, `own`) still trim to overlap
 and need the pad; `aa_true` / `wcs` skip it. That fork is the debt.
 
-#### Pragmatic path (P2) — do this
+#### Pragmatic path (P2) — done
+
+Every method writes the reference shape and WCS; uncovered pixels are NaN
+and masked (`skimage` / `own` move whole pixels without resampling, `aa`
+shifts bilinearly). `reduce_main` no longer calls `make_big_images` (kept
+as a helper). Optional `crop_to_common_coverage` crops each alignment
+group to the box every frame covers (`CROPCOV`). Found on the way:
+stage 2 aligned the stacks inside the output directory and, for
+`aa_true` / `wcs` without debug, the clean-up removed that directory with
+every result; the input is no longer removed when it is the output
+directory or one of its parents. The masked
+`skimage` phase correlation needs ~7.6 GB per worker on full QHY600
+frames; four workers ran a 62 GB laptop out of memory (silent kill), so
+its worker count is now capped by `core.parallel.workers_for_memory`.
+Tests: `tests/test_registration_backends.py`.
+
+Plan as written before:
+
 
 Give every backend the same contract: `fit` → `apply` → diagnostic YAML,
 and **apply puts the frame on the reference pixel grid** (same shape and
@@ -847,7 +868,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 1. **P2:** Light curves — residual follow-ups (sensor position via the alignment shift, joint fit over the observables). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
 2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
-4. **P2:** Registration — backend protocol (`fit` → `apply` → YAML) and pragmatic unification: every method on the reference grid; drop `make_big_images` from the workflow; **keep** filter-then-inter-filter.
+4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
 6. **P2:** Light curves — period search (Lomb–Scargle / BLS) from `light_curves.ecsv`; colour vs phase; simple \(\chi^2\) shape overlay.
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.

@@ -16,19 +16,9 @@ from .. import utilities
 from ..frame_selection import GLOBAL_REFERENCE_KEY
 from ..image_collection import image_file_collection as make_image_file_collection
 from ..storage import float_dtype
-from ..trim_slices import aa_common_trim_margins
 from .accounting import AlignmentResult, FilterAlignment, resolve_reference_index
-from .shifts import (
-    apply_astro_align,
-    apply_optical_flow,
-    apply_xy_image_shift,
-    calculate_xy_image_shifts,
-)
-from .wcs_align import (
-    apply_wcs_align,
-    ensure_celestial_wcs_on_fits,
-    transfer_wcs_from_solved_frames,
-)
+from .backends import align_frame, make_backend
+from .backends import crop_to_common_coverage as crop_frames_to_common_coverage
 
 _OBSERVATION_JD = "observation_jd_sort"
 
@@ -90,6 +80,7 @@ def align_images(
         wcs_method: str = "astap",
         force_wcs_determination: bool = False,
         reference_file_names: Mapping[str, str] | None = None,
+        crop_to_common_coverage: bool = False,
     ) -> AlignmentResult:
     """
     Calculate shift between images and trim those to the save field of
@@ -187,6 +178,11 @@ def align_images(
         Re-solve WCS even if a celestial solution is already in the header.
         Default is ``False``.
 
+    crop_to_common_coverage
+        If ``True``, crop the aligned frames of each group (filter, or all
+        frames) to the box every frame of the group covers. Default
+        ``False``: the full reference grid, uncovered pixels NaN and masked.
+
     Returns
     -------
     result
@@ -276,6 +272,7 @@ def align_images(
                 force_wcs_determination=force_wcs_determination,
                 reference_file_name=references.get(str(filter_)),
                 label=f"filter {filter_}",
+                crop_to_common_coverage=crop_to_common_coverage,
             )
             result.add(outcome)
     else:
@@ -308,6 +305,7 @@ def align_images(
             force_wcs_determination=force_wcs_determination,
             reference_file_name=references.get(GLOBAL_REFERENCE_KEY),
             label="all frames",
+            crop_to_common_coverage=crop_to_common_coverage,
         )
         result.add(outcome)
 
@@ -325,7 +323,11 @@ def align_images(
     #   Do not remove images if only transformations are saved, so that there
     #   are still reduced images for checking. This will be simplified in a
     #   future release.
-    if not debug and not save_only_transformation and not enlarged_only:
+    #   Never the directory the aligned frames were written to: aligning the
+    #   stacks of the filters reads and writes the output directory itself,
+    #   and removing it deleted every result.
+    keep_input = file_path.resolve() in {aligned_path.resolve(), *aligned_path.resolve().parents}
+    if not debug and not save_only_transformation and not enlarged_only and not keep_input:
         shutil.rmtree(file_path, ignore_errors=True)
 
     return result
@@ -346,6 +348,7 @@ def align_image_main(
         force_wcs_determination: bool = False,
         reference_file_name: str | None = None,
         label: str | None = None,
+        crop_to_common_coverage: bool = False,
     ) -> FilterAlignment:
     """
     Core steps of the image shift calculations and trimming to a
@@ -429,6 +432,11 @@ def align_image_main(
         Re-solve WCS even if a celestial solution is already present.
         Default is ``False``.
 
+    crop_to_common_coverage
+        If ``True``, crop the aligned frames of this group to the box that
+        every frame covers. Default ``False``: every frame keeps the full
+        reference grid, uncovered pixels NaN and masked.
+
     Returns
     -------
     outcome
@@ -460,245 +468,73 @@ def align_image_main(
         indent=2,
     )
 
-    #   Calculate image shifts
-    if shift_method in ['own', 'skimage', 'aa']:
-        image_shifts, image_flips = calculate_xy_image_shifts(
-            image_file_collection,
-            reference_image_index,
-            terminal_alignment_comment,
-            correlation_method=shift_method,
-            n_cores_multiprocessing=n_cores_multiprocessing,
-        )
+    #   One backend per method: group step (shifts and their outliers, plate
+    #   solutions), then every frame onto the reference grid
+    backend = make_backend(
+        shift_method,
+        wcs_method=wcs_method,
+        force_wcs_determination=force_wcs_determination,
+    )
+    transforms, pre_skipped = backend.prepare(
+        files,
+        reference_image_index,
+        n_cores_multiprocessing=n_cores_multiprocessing,
+        comment=terminal_alignment_comment,
+        rm_outliers=rm_outliers,
+        filter_window=filter_window,
+        threshold=threshold,
+        output_path=output_path,
+    )
+    skipped_paths = {str(path) for path, _note in pre_skipped}
+    to_apply = [path for path in files if str(path) not in skipped_paths]
 
-        #   Find IDs of potential outlier
-        if rm_outliers:
-            outlier_ids = utilities.detect_outlier(
-                image_shifts,
-                filter_window=filter_window,
-                threshold=threshold,
-            )
-            if outlier_ids.size:
-                terminal_output.print_to_terminal(
-                    "The images with the following IDs will be removed "
-                    f"because of not reliable shifts:\n {outlier_ids.ravel()}.",
-                    indent=2,
-                    style_name='WARNING',
-                )
-
-                #   Set outlier image shifts to NANs
-                image_shifts[:, outlier_ids] = np.nan
-
-        terminal_output.print_to_terminal(
-            'Apply image shifts and crop images accordingly',
-            indent=2
-        )
-
-        #   Initialize multiprocessing object
-        executor = Executor(
-            n_cores_multiprocessing,
-            n_tasks=np.invert(np.isnan(image_shifts[1, :])).sum(),
-            add_progress_bar=True,
-        )
-
-        #   Trim all images
-        aa_trim_margins = (
-            aa_common_trim_margins(image_shifts)
-            if shift_method == 'aa'
-            else None
-        )
-        pre_skipped = [
-            (current_image_name, "shift outlier or shift determination failed")
-            for current_image_id, current_image_name in enumerate(files)
-            if np.isnan(image_shifts[1, current_image_id])
-        ]
-        for current_image_id, current_image_name in enumerate(files):
-            #   Check for outliers and those images where the shift determination failed
-            if not np.isnan(image_shifts[1, current_image_id]):
-                executor.schedule(
-                    apply_xy_image_shift,
-                    args=(
-                        current_image_name,
-                        image_shifts,
-                        image_flips,
-                        current_image_id,
-                        output_path,
-                    ),
-                    kwargs={
-                        'shift_method': shift_method,
-                        'modify_file_name': modify_file_name,
-                        'rm_enlarged_keyword': rm_enlarged_keyword,
-                        'instrument': instrument,
-                        'verbose': verbose,
-                        'aa_trim_margins': aa_trim_margins,
-                    }
-                )
-
-        #   Exit if exceptions occurred
-        if executor.err is not None:
-            raise RuntimeError(
-                f'\n{style.Bcolors.FAIL}Image offset could not be applied.'
-                f'It was not possible to recover from this error.'
-                f':({style.Bcolors.ENDC}'
-            )
-
-        #   Close multiprocessing pool and wait until it finishes
-        executor.wait()
-        outcome = FilterAlignment.from_results(
-            group_label, reference_path_name, files, executor.res, pre_skipped=pre_skipped
-        )
-
-    elif shift_method == 'flow':
-        #   Initialize multiprocessing object
-        executor = Executor(
-            n_cores_multiprocessing,
-            n_tasks=len(files),
-            add_progress_bar=True,
-        )
-
-        #   Trim all images
-        for current_image_name in files:
-            executor.schedule(
-                apply_optical_flow,
-                args=(
-                    current_image_name,
-                    reference_path_name,
-                    output_path,
-                ),
-                kwargs={
-                    'modify_file_name': modify_file_name,
-                    'rm_enlarged_keyword': rm_enlarged_keyword,
-                    'instrument': instrument,
-                }
-            )
-
-        #   Exit if exceptions occurred
-        if executor.err is not None:
-            raise RuntimeError(
-                f'\n{style.Bcolors.FAIL}Image offset could not be determined or applied.'
-                f'It was not possible to recover from this error.'
-                f':({style.Bcolors.ENDC}'
-            )
-
-        #   Close multiprocessing pool and wait until it finishes
-        executor.wait()
-        outcome = FilterAlignment.from_results(
-            group_label, reference_path_name, files, executor.res
-        )
-
-    elif shift_method == 'aa_true':
-        #   Initialize multiprocessing object
-        executor = Executor(
-            n_cores_multiprocessing,
-            n_tasks=len(files),
-            add_progress_bar=True,
-        )
-
-        #   Trim all images
-        for current_image_name in files:
-            executor.schedule(
-                apply_astro_align,
-                args=(
-                    current_image_name,
-                    reference_path_name,
-                    output_path,
-                    output_path_transformation,
-                ),
-                kwargs={
-                    'modify_file_name': modify_file_name,
-                    'rm_enlarged_keyword': rm_enlarged_keyword,
-                    'instrument': instrument,
-                    'save_only_transformation': save_only_transformation,
-                }
-            )
-
-        #   Exit if exceptions occurred
-        if executor.err is not None:
-            raise RuntimeError(
-                f'\n{style.Bcolors.FAIL}Image offset could not be determined or applied.'
-                f'It was not possible to recover from this error.'
-                f':({style.Bcolors.ENDC}'
-            )
-
-        #   Close multiprocessing pool and wait until it finishes
-        executor.wait()
-        outcome = FilterAlignment.from_results(
-            group_label, reference_path_name, files, executor.res
-        )
-
-    elif shift_method == "wcs":
-        terminal_output.print_to_terminal(
-            f"{terminal_alignment_comment} WCS reproject "
-            f"(solver={wcs_method})",
-            indent=2,
-        )
-        if not ensure_celestial_wcs_on_fits(
-            reference_path_name,
-            output_path,
-            wcs_method=wcs_method,
-            force=force_wcs_determination,
-        ):
-            raise RuntimeError(
-                f"{style.Bcolors.FAIL}Reference image has no celestial WCS "
-                f"({reference_path_name}); cannot use shift_method='wcs'. "
-                f"Check ASTAP / wcs_method.{style.Bcolors.ENDC}"
-            )
-        unsolved = []
-        for path in files:
-            if path == reference_path_name:
-                continue
-            if not ensure_celestial_wcs_on_fits(
-                path,
+    terminal_output.print_to_terminal(
+        f"Align {len(to_apply)} frame(s) onto the reference grid ({shift_method})",
+        indent=2,
+    )
+    executor = Executor(
+        n_cores_multiprocessing,
+        n_tasks=len(to_apply),
+        add_progress_bar=True,
+    )
+    for current_image_name in to_apply:
+        executor.schedule(
+            align_frame,
+            args=(
+                backend,
+                current_image_name,
+                reference_path_name,
+                transforms.get(Path(current_image_name).name),
                 output_path,
-                wcs_method=wcs_method,
-                force=force_wcs_determination,
-            ):
-                unsolved.append(path)
-        #   Frames ASTAP could not solve: WCS of a solved frame of the same
-        #   camera via the star pattern; the rest is skipped (not solved again)
-        _rescued, failed = transfer_wcs_from_solved_frames(
-            unsolved, [f for f in files if f not in set(unsolved)]
-        )
-        pre_skipped = [(path, "no plate solution (ASTAP, star pattern)") for path in failed]
-
-        to_align = [f for f in files if f not in set(failed)]
-        executor = Executor(
-            n_cores_multiprocessing,
-            n_tasks=len(to_align),
-            add_progress_bar=True,
-        )
-        for current_image_name in to_align:
-            executor.schedule(
-                apply_wcs_align,
-                args=(
-                    current_image_name,
-                    reference_path_name,
-                    output_path,
-                    output_path_transformation,
-                ),
-                kwargs={
-                    "modify_file_name": modify_file_name,
-                    "rm_enlarged_keyword": rm_enlarged_keyword,
-                    "instrument": instrument,
-                    "save_only_transformation": save_only_transformation,
-                    "wcs_method": wcs_method,
-                    "force_wcs_determination": False,
-                },
-            )
-        if executor.err is not None:
-            raise RuntimeError(
-                f"\n{style.Bcolors.FAIL}WCS alignment could not be applied. "
-                f"It was not possible to recover from this error."
-                f"{style.Bcolors.ENDC}"
-            )
-        executor.wait()
-        outcome = FilterAlignment.from_results(
-            group_label, reference_path_name, files, executor.res, pre_skipped=pre_skipped
+                output_path_transformation,
+            ),
+            kwargs={
+                'modify_file_name': modify_file_name,
+                'rm_enlarged_keyword': rm_enlarged_keyword,
+                'instrument': instrument,
+                'save_only_transformation': save_only_transformation,
+            },
         )
 
-    else:
-        raise ValueError(
-            f"{style.Bcolors.FAIL}Method {shift_method} not known "
-            f"-> EXIT {style.Bcolors.ENDC}"
+    #   Exit if exceptions occurred
+    if executor.err is not None:
+        raise RuntimeError(
+            f'\n{style.Bcolors.FAIL}Image alignment ({shift_method}) failed. '
+            f'It was not possible to recover from this error.'
+            f':({style.Bcolors.ENDC}'
+        ) from executor.err
+
+    #   Close multiprocessing pool and wait until it finishes
+    executor.wait()
+    results = [entry[0] for entry in executor.res if entry]
+    written = [entry[1] for entry in executor.res if entry and entry[1]]
+    outcome = FilterAlignment.from_results(
+        group_label, reference_path_name, files, results, pre_skipped=pre_skipped
+    )
+
+    if crop_to_common_coverage and written:
+        crop_frames_to_common_coverage(
+            [Path(output_path) / name for name in written], label=group_label
         )
 
     return outcome

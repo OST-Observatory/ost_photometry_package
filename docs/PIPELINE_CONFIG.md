@@ -640,6 +640,7 @@ CCD reduction is **not** a `PipelineConfig` step. Course scripts call
 |---------|---------|------|
 | `shift_method` | `aa_true` | Alignment backend. Canonical names: `ost_photometry.reduce.registration.SHIFT_METHODS`. |
 | `wcs_method` | `astap` | Solver after stacking, and during align when `shift_method="wcs"`. |
+| `crop_to_common_coverage` | `False` | Every method puts the frames on the reference pixel grid (reference shape and WCS; pixels a frame does not cover are NaN and masked). `True` crops the aligned frames of each alignment group (per filter, the stacks across filters, or all with `shift_all`) to the largest box every frame covers, shifts the WCS and records the box in `CROPCOV`. Frames of different shapes are left uncropped with a warning. |
 | `n_cores_multiprocessing` | `None` | Worker processes for calibration frames, alignment, and stacking. `None` or `<= 0` → half the logical CPUs. |
 | `find_wcs` | `True` | Solve WCS on reduced / stacked frames. Skipped after `shift_method="wcs"` unless `force_wcs_determination`. |
 | `gain` / `read_noise` / `dark_rate` | `None` | Electronics overrides; `read_noise` is per pixel of the images (per binned pixel). If unset, see `camera_noise_source`; the dark current comes from `data/cameras.json`. |
@@ -660,8 +661,8 @@ CCD reduction is **not** a `PipelineConfig` step. Course scripts call
 |----------------|-------------|
 | `aa_true` | Default. Astroalign similarity; dense fields and sub-pixel stacks. |
 | `wcs` | Reproject onto the reference celestial WCS. Large dithers, sparse fields, filter-to-filter stacks, or when astroalign fails. |
-| `aa` / `skimage` | Translation only (then pad with `make_big_images`). |
-| `own` / `flow` | Not recommended (`own` is slow; `flow` is a poor stacking warp). |
+| `aa` / `skimage` | Translation only. `skimage` moves by whole pixels (no resampling); `aa` keeps sub-pixel shifts (bilinear). The masked phase correlation of `skimage` needs about 0.5 kB per pixel and worker (7.6 GB for a full QHY600 frame); its workers are capped to 60 % of the available memory. |
+| `own` / `flow` | Not recommended (`own`: FFT phase correlation, whole pixels; `flow` is a poor stacking warp). |
 
 | `stack_weighting` | Formula (per filter, kept frames, mean 1, clipped to 0.1–10) |
 |-------------------|----------------------------------------------------------------|

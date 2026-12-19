@@ -2,6 +2,15 @@
 
 from .accounting import AlignmentResult, FilterAlignment, resolve_reference_index
 from .align import align_image_main, align_images, make_big_images
+from .backends import (
+    AlignmentBackend,
+    AlignmentFailed,
+    FrameTransform,
+    common_coverage_box,
+    crop_to_common_coverage,
+    make_backend,
+    translate_onto_grid,
+)
 from .shift_methods import SHIFT_METHODS, SUPPORTED_SHIFT_METHODS
 from .shifts import (
     apply_astro_align,
@@ -30,6 +39,13 @@ from .wcs_align import (
 )
 
 __all__ = [
+    "AlignmentBackend",
+    "AlignmentFailed",
+    "FrameTransform",
+    "common_coverage_box",
+    "crop_to_common_coverage",
+    "make_backend",
+    "translate_onto_grid",
     "SHIFT_METHODS",
     "SUPPORTED_SHIFT_METHODS",
     "AlignmentResult",

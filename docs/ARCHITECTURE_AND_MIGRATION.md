@@ -237,9 +237,11 @@ this release:
 - **Alignment.** Canonical names are
   `ost_photometry.reduce.registration.SHIFT_METHODS`. Default remains
   `aa_true` (astroalign similarity). `shift_method="wcs"` solves a celestial
-  WCS if missing and reprojects onto the reference image WCS. Translation-only
-  methods (`aa`, `skimage`) still pad with `make_big_images`; `aa_true` / `wcs`
-  skip that pad.
+  WCS if missing and reprojects onto the reference image WCS. Every method
+  (`registration.backends`) puts the frames on the reference pixel grid with
+  NaN/masked uncovered pixels; the translation-only methods no longer trim
+  and `reduce_main` no longer pads with `make_big_images`.
+  `crop_to_common_coverage=True` crops to the area every frame covers.
 - **Camera catalog.** `camera_info` interpolates system gain, read noise, and
   dark current from `data/cameras.json` (rebuilt from provenance CSVs under
   `data/camera_specs/`). Chip size is a scalar in the catalog. Override

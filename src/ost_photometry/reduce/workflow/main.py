@@ -161,6 +161,7 @@ def reduce_main(
     moving_object: str | None = None,
     moving_object_composite: bool = True,
     shift_all: bool = False,
+    crop_to_common_coverage: bool = False,
     exposure_time_tolerance: float = 0.5,
     stack_method: str = "average",
     stack_background: str = "gradient",
@@ -375,6 +376,12 @@ def reduce_main(
         estimated.
         Default is ``False``.
 
+    crop_to_common_coverage
+        If True the aligned frames (and, with ``shift_all=False``, the
+        aligned stacks of the filters) are cropped to the box every frame
+        covers. Default ``False``: every method keeps the full grid of the
+        reference frame; pixels a frame does not cover are NaN and masked.
+
     exposure_time_tolerance
         Tolerance between science and dark exposure times in s.
         Default is ``0.5``s.
@@ -545,6 +552,7 @@ def reduce_main(
         moving_object=moving_object,
         moving_object_composite=moving_object_composite,
         shift_all=shift_all,
+        crop_to_common_coverage=crop_to_common_coverage,
         exposure_time_tolerance=exposure_time_tolerance,
         stack_method=stack_method,
         stack_background=stack_background,
@@ -1253,6 +1261,7 @@ def _run_reduction(cfg: ReduceConfig) -> None:
         wcs_method=cfg.wcs_method,
         force_wcs_determination=cfg.force_wcs_determination,
         reference_file_names=reference_files,
+        crop_to_common_coverage=cfg.crop_to_common_coverage,
     )
 
     if quality_table is not None and len(quality_table):
@@ -1335,20 +1344,8 @@ def _run_reduction(cfg: ReduceConfig) -> None:
 
         if not cfg.shift_all:
             ###
-            #   Make large images with the same dimensions to allow
-            #   cross correlation
-            #
-            enlarged: bool = False
-            if cfg.shift_method not in ("aa_true", "wcs"):
-                registration.make_big_images(
-                    output_path,
-                    output_path,
-                    image_type_dir["light"],
-                )
-                enlarged = True
-
-            ###
-            #   Calculate and apply image shifts between filters
+            #   Calculate and apply image shifts between filters: every
+            #   method puts the stacks on the grid of the reference stack
             #
             terminal_output.print_to_terminal(
                 "Trim stacked images of the filters to the same field of view...",
@@ -1366,7 +1363,7 @@ def _run_reduction(cfg: ReduceConfig) -> None:
                 threshold=cfg.threshold_image_shifts,
                 debug=cfg.debug,
                 save_only_transformation=cfg.save_only_transformation,
-                enlarged_only=enlarged,
+                crop_to_common_coverage=cfg.crop_to_common_coverage,
                 terminal_alignment_comment="\tDisplacement between the images of the different filters",
                 modify_file_name=True,
                 wcs_method=cfg.wcs_method,
