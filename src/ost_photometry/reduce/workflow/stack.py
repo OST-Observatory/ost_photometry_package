@@ -14,6 +14,7 @@ from astropy.nddata import CCDData
 from astropy.table import Table
 
 from ... import checks, style, terminal_output
+from ...core.alignment_header import clear_alignment_matrix
 from ...core.parallel import Executor
 from ...fits_headers import (
     clear_cosmics_identified,
@@ -334,6 +335,9 @@ def stack_filter_images(
         total_exptime=total_exposure_time(images_to_combine),
     )
     _write_stack_meta(combined_image, stack_meta, weight_array)
+    #   the stack inherits the first frame's header; a mix of frames has no
+    #   single mapping onto the sensor
+    clear_alignment_matrix(combined_image.meta)
     _write_stack_noise(combined_image, images_to_combine, weight_array, stacking_method)
     _write_stack_epoch(combined_image, images_to_combine, weight_array)
     #   Same floating type as the stacked frames (calculation in ``dtype``)

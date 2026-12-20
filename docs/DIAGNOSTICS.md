@@ -417,8 +417,14 @@ in `tables/light_curve_ensemble.ecsv`.
 (median sky per pixel before the background was subtracted, image units)
 and `x` / `y` (pixel position of the source) belong to the frame of the
 row's filter. On aligned frames `x` / `y` are positions on the common grid,
-not on the sensor. Colour rows and tables written before these columns
-existed carry NaN (old tables: `x` / `y` of the reference filter only).
+not on the sensor; `x_sensor` / `y_sensor` are the positions on the
+reduced, unaligned frame. reduce writes the mapping frame -> aligned grid
+of every aligned frame into its header (`ALGNM11` … `ALGNM23`, top two rows
+of the 3×3 matrix, 0-based pixels, pier flip and `crop_to_common_coverage`
+included; `wcs`: affine fit of the WCS mapping; none for `flow`; stacks drop
+it), and the extraction inverts it. Colour rows, frames aligned before
+these keywords existed and tables written before these columns existed
+carry NaN (old tables: `x` / `y` of the reference filter only).
 
 **Bad epochs** (`flag_epoch`, reason in `flag_epoch_reason`) are global: a
 cloud dims every star. Reasons: `ensemble_incomplete` (fewer than half of
@@ -434,7 +440,8 @@ outliers (open grey), and stay out of the y-limits. Rows are never deleted.
 | `lightcurve_jd_<name>_<filter>` | Science light curve (OOI). Magnitudes inverted; y-limits span unflagged points (eclipse dips stay in view). |
 | `lightcurve_diff_jd_<name>_<filter>`, `lightcurve_diff_folded_<name>_<filter>` | Differential product (`dflux`, OOI / ensemble) of the same source. |
 | `ensemble_qc_<filter>` | Common mode per epoch with bad epochs by reason; scatter of the ensemble stars; `dmag` of ensemble stars (leave-one-out) and OOI. Under `diagnostics/lightcurves/`. |
-| `residuals_vs_observables_<name>_<filter>` | Top row: differential residual of the OOI (`dmag`, Clear: relative flux; minus the nightly median) vs airmass, FWHM, sky, pixel x / y and time. Bottom row: the same for a check star, the quietest star within ±1 mag of the OOI outside the comparison ensemble (ensemble members cannot serve: their leave-one-out residuals average to zero by construction). Theil–Sen slope with 95 % interval and Spearman ρ per panel; red when significant. Outliers, bad epochs and eclipse windows are grey and stay out of the trend; give the OOI a `transit_duration` (hours), otherwise the ±0.05-phase window can cover the whole night. Under `diagnostics/lightcurves/` (`plot_light_curve_residuals`). |
+| `residuals_vs_observables_<name>_<filter>` | Top row: differential residual of the OOI (`dmag`, Clear: relative flux; minus the nightly median) vs airmass, FWHM, sky, pixel x / y and time. Bottom row: the same for a check star, the quietest star within ±1 mag of the OOI outside the comparison ensemble (ensemble members cannot serve: their leave-one-out residuals average to zero by construction). Theil–Sen slope with 95 % interval and Spearman ρ per panel; red when significant. Outliers, bad epochs and eclipse windows are grey and stay out of the trend; give the OOI a `transit_duration` (hours), otherwise the ±0.05-phase window can cover the whole night. x / y are the positions on the sensor (`x_sensor` / `y_sensor`) when the frames carry the alignment mapping, else on the aligned grid. Last column: **joint fit**, one weighted linear fit of the residual on all observables and the time in the night (hours from the night's median time) at once, coefficients in mmag per 1σ of the observable (comparable across observables), errors scaled by \(\sqrt{\chi^2_\mathrm{red}}\) when the scatter exceeds the error bars, red when p < 0.01. Grey terms have a variance inflation factor VIF > 10: the other observables predict them, so the data cannot tell them apart (airmass and time within one night, often the FWHM too); use several nights. RMS before and after the fit. Under `diagnostics/lightcurves/` (`plot_light_curve_residuals`). |
+| `residuals_joint_fit_<name>_<filter>.ecsv` | The joint fits of the OOI (`role` `ooi`) and its check star (`check`): per observable `coef` (mag per unit), `coef_mmag_per_sigma` with errors, `p_value`, `vif`, `separable`, `significant`, and `n`, `rms_before_mmag`, `rms_after_mmag`, `chi2_reduced`. One summary line per source in the terminal. |
 | `lightcurve_folded_<name>_<filter>` | Phase \(0\ldots 1\) (optionally two cycles), marker at phase 0. |
 | `check_star_qc_<filter>` | OOI vs the **K most variable catalog calibrators** (excess RMS, not raw RMS). OOI `id`s are removed from the calibrator pool even if they have `mag_std_*`. |
 | `calibrator_variability_<filter>` | Catalog calibrators only (OOI excluded): excess RMS vs magnitude, residual LCs (top-K in colour). |

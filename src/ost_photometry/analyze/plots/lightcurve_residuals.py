@@ -6,14 +6,20 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from astropy.table import Table
+from astropy.table import Table, vstack
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
 
 from ...output_layout import diagnostics_dir
 from ..post_processing.residual_observables import (
     RESIDUAL_OBSERVABLES,
+    VIF_LIMIT,
+    JointFit,
     ObservableResiduals,
     ObservableTrend,
+    joint_fit,
+    joint_fit_summary,
+    joint_fit_table,
+    observable_columns,
     observable_residuals,
     observable_trend,
     select_check_star,
@@ -132,7 +138,7 @@ def _row(
     night_order = unique_night_ids(sub) if "night_id" in sub.colnames else np.array([0])
     labels = _night_labels_from_table(sub, night_order) if "night_id" in sub.colnames else {}
     r, e, used = residuals.residual, residuals.error, residuals.used
-    for ax, (col, label) in zip(axes_row, RESIDUAL_OBSERVABLES.items(), strict=False):
+    for ax, (col, label) in zip(axes_row, observable_columns(sub).items(), strict=False):
         x = np.asarray(sub[col], dtype=float) if col in sub.colnames else np.full(len(sub), np.nan)
         trend = observable_trend(x, r, used)
         _panel(ax, x, r, e, used, night, night_order, labels, xlabel=label, trend=trend,
@@ -146,6 +152,91 @@ def _row(
         ax_t.legend(handles, leg_labels, fontsize=7, loc="upper right")
     rms = float(np.std(r[used], ddof=1)) if np.count_nonzero(used) > 1 else float("nan")
     axes_row[0].set_ylabel(f"{row_label}, RMS {1e3 * rms:.1f} mmag\n{_KIND_LABEL[residuals.kind]}", fontsize=9)
+    _joint_fit_panel(axes_row[len(RESIDUAL_OBSERVABLES) + 1], joint_fit(sub, residuals))
+
+
+def _joint_fit_panel(ax, fit: JointFit | None) -> None:
+    """Text panel: coefficients of the joint fit in mmag per 1σ."""
+    ax.set_axis_off()
+    if fit is None:
+        ax.text(0.0, 0.95, "Joint fit: too few points", transform=ax.transAxes, va="top", fontsize=8.5)
+        return
+    ax.text(0.0, 0.98, "Joint fit (all observables at once)\nmmag per 1σ of the observable",
+            transform=ax.transAxes, va="top", fontsize=8.5, fontweight="bold")
+    y = 0.84
+    for term in fit.terms:
+        if not term.separable:
+            color, note = "0.5", f"  VIF {term.vif:.0f}: not separable"
+        elif term.significant:
+            color, note = "C3", ""
+        else:
+            color, note = "black", ""
+        ax.text(0.0, y, f"{term.label}\n  {1e3 * term.coefficient_std:+.1f} ± "
+                f"{1e3 * term.coefficient_std_err:.1f}, p = {term.p_value:.2g}{note}",
+                transform=ax.transAxes, va="top", fontsize=7.5, color=color)
+        y -= 0.105
+    footer = (f"RMS {1e3 * fit.rms_before:.1f} → {1e3 * fit.rms_after:.1f} mmag\n"
+              f"n = {fit.n}, χ²_red = {fit.chi2_reduced:.2f}\n"
+              f"red: p < 0.01; grey: VIF > {VIF_LIMIT:g}")
+    if fit.dropped:
+        footer += f"\nwithout: {', '.join(fit.dropped)}"
+    ax.text(0.0, max(y, 0.0), footer, transform=ax.transAxes, va="top", fontsize=7.5)
+
+
+def _residual_sets(lc: Table, filter_: str, ooi_ids, ephemerides):
+    """OOI and check-star rows with their residuals, per object of interest."""
+    ids = np.asarray(lc["id"]).astype(int)
+    filts = np.asarray(lc["filter"]).astype(str)
+    ooi_set = {int(oid) for oid, _name in ooi_ids}
+    for oid, name in ooi_ids:
+        sub = lc[(ids == int(oid)) & (filts == str(filter_))]
+        if len(sub) == 0:
+            continue
+        res = observable_residuals(sub, ephemerides)
+        if res is None or not np.any(np.isfinite(res.residual)):
+            continue
+        check_id = select_check_star(lc, filter_, int(oid), exclude=ooi_set)
+        check_sub = check_res = None
+        if check_id is not None:
+            check_sub = lc[(ids == check_id) & (filts == str(filter_))]
+            check_res = observable_residuals(check_sub)
+        yield int(oid), name, sub, res, check_id, check_sub, check_res
+
+
+def write_residual_joint_fits(
+    lc: Table,
+    output_dir: str,
+    *,
+    filter_: str,
+    ooi_ids: list[tuple[int, str]],
+    ephemerides: dict | None = None,
+) -> list[tuple[str, str]]:
+    """Joint fits of the OOIs and their check stars to
+    ``diagnostics/lightcurves/residuals_joint_fit_<name>_<filter>.ecsv``.
+
+    Returns ``(row label, one-line summary)`` for the terminal.
+    """
+    if len(lc) == 0:
+        return []
+    lines: list[tuple[str, str]] = []
+    for oid, name, sub, res, check_id, check_sub, check_res in _residual_sets(lc, filter_, ooi_ids, ephemerides):
+        title = name or f"id {oid}"
+        parts = []
+        for role, sid, rows, residuals in (("ooi", oid, sub, res), ("check", check_id, check_sub, check_res)):
+            if residuals is None:
+                continue
+            fit = joint_fit(rows, residuals)
+            if fit is None:
+                continue
+            parts.append(joint_fit_table(fit, source_id=sid, role=role, filter_=filter_))
+            label = title if role == "ooi" else f"{title} check star {sid}"
+            lines.append((f"{label} ({filter_})", joint_fit_summary(fit)))
+        if parts:
+            path = diagnostics_dir(output_dir, "lightcurves") / (
+                f"residuals_joint_fit_{_sanitize_filename(title)}_{_sanitize_filename(filter_)}.ecsv"
+            )
+            vstack(parts).write(path, format="ascii.ecsv", overwrite=True)
+    return lines
 
 
 def plot_residuals_vs_observables(
@@ -167,30 +258,19 @@ def plot_residuals_vs_observables(
     light curve minus its nightly median. Each observable panel shows the
     Theil–Sen trend with its 95 % interval and Spearman's ρ; significant
     trends are written in red. Grey open symbols are excluded points
-    (outliers, bad epochs, eclipse windows).
+    (outliers, bad epochs, eclipse windows). x / y are positions on the
+    sensor when the frames carry the alignment mapping. The last column is
+    the joint fit of the residual on all observables and the time in the
+    night (:func:`~ost_photometry.analyze.post_processing.residual_observables.joint_fit`).
     """
     if len(lc) == 0:
         return []
-    ids = np.asarray(lc["id"]).astype(int)
-    filts = np.asarray(lc["filter"]).astype(str)
-    ooi_set = {int(oid) for oid, _name in ooi_ids}
-    n_col = len(RESIDUAL_OBSERVABLES) + 1
+    n_col = len(RESIDUAL_OBSERVABLES) + 2
     paths: list[Path] = []
-    for oid, name in ooi_ids:
-        sub = lc[(ids == int(oid)) & (filts == str(filter_))]
-        if len(sub) == 0:
-            continue
-        res = observable_residuals(sub, ephemerides)
-        if res is None or not np.any(np.isfinite(res.residual)):
-            continue
-        check_id = select_check_star(lc, filter_, int(oid), exclude=ooi_set)
-        check_sub = check_res = None
-        if check_id is not None:
-            check_sub = lc[(ids == check_id) & (filts == str(filter_))]
-            check_res = observable_residuals(check_sub)
-
+    for oid, name, sub, res, check_id, check_sub, check_res in _residual_sets(lc, filter_, ooi_ids, ephemerides):
         title = name or f"id {oid}"
-        fig, axes = plt.subplots(2, n_col, figsize=(3.4 * n_col, 7.8), sharey="row", squeeze=False)
+        fig, axes = plt.subplots(2, n_col, figsize=(3.4 * n_col, 7.8), sharey="row", squeeze=False,
+                                 gridspec_kw={"width_ratios": [1.0] * (n_col - 1) + [1.15]})
         _row(axes[0], sub, res, time_scale, title)
         if check_res is not None:
             _row(axes[1], check_sub, check_res, time_scale, f"check star id {check_id}")
@@ -216,4 +296,4 @@ def plot_residuals_vs_observables(
     return paths
 
 
-__all__ = ["plot_residuals_vs_observables"]
+__all__ = ["plot_residuals_vs_observables", "write_residual_joint_fits"]

@@ -561,19 +561,27 @@ class LightCurveStep(base.PipelineStep):
                 )
 
             if config.plot_light_curve_residuals and ooi_pairs and filter_ != color:
-                from ...plots.lightcurve_residuals import plot_residuals_vs_observables
+                from ...plots.lightcurve_residuals import (
+                    plot_residuals_vs_observables,
+                    write_residual_joint_fits,
+                )
 
+                ephemerides = _ooi_ephemerides(objects_of_interest, filter_)
                 start_plot_process(
                     plot_residuals_vs_observables,
                     (lc, output_dir),
                     {
                         "filter_": filter_,
                         "ooi_ids": ooi_pairs,
-                        "ephemerides": _ooi_ephemerides(objects_of_interest, filter_),
+                        "ephemerides": ephemerides,
                         "file_type": file_type,
                         "time_scale": config.light_curve_time_scale,
                     },
                 )
+                for label, summary in write_residual_joint_fits(
+                    lc, output_dir, filter_=filter_, ooi_ids=ooi_pairs, ephemerides=ephemerides,
+                ):
+                    terminal_output.print_to_terminal(f"Residuals {label}: {summary}", indent=2)
 
             if config.plot_light_curve_calibration_objects and cal_ids_all:
                 ooi_set = {oid for oid, _n in ooi_pairs}

@@ -487,14 +487,35 @@ one night every observable follows time (airmass r = 0.93 with time, FWHM
 0.65, sky 0.55), so a single night does not tell them apart; several
 nights or a multi-regressor fit would.
 
-### Residuals vs observables — follow-ups (P2)
+### Residuals vs observables — sensor position and joint fit — done
 
-- **Sensor position.** On aligned frames `x` / `y` are positions on the
-  common grid; tracking drift and flat-field errors need the position on
-  the sensor. reduce would write the alignment shift (e.g. `ALIGNDX` /
-  `ALIGNDY`, as `MOVDX` / `MOVDY` for moving objects), analyze adds it.
-- **Joint fit.** One regression of the residual on all observables (and
-  time) instead of one slope per panel, to separate correlated observables.
+reduce writes the mapping frame -> aligned grid into every aligned frame
+(`ALGNM11` … `ALGNM23`, `core.alignment_header`; pier flip and crop
+included, `wcs`: affine fit of the WCS mapping, stacks drop it); the
+extraction inverts it to `x_sensor` / `y_sensor`, which replace `x` / `y`
+on the residual sheet. Last column of the sheet and
+`residuals_joint_fit_<name>_<filter>.ecsv`: weighted fit of the residual
+on all observables and the time in the night at once, mmag per 1σ, VIF per
+term (> 10: not separable), one summary line per source in the terminal.
+
+HAT-P-20 C7 (December 2026, `run_sensor/`; WCS copied from `run_v0.7`
+because ASTAP is not installed on the laptop any more): the night has a
+**meridian flip**, so the sensor position has two clusters mirrored at the
+chip centre (OOI x 1520 / 1670 px, check star 1100 / 2100 px). x / y on the
+sensor are then a before/after-flip switch that follows time: VIF 10⁴–10⁶,
+not separable. OOI V: no significant term (single slopes: airmass, FWHM
+look significant); RMS 3.8 -> 3.4 mmag. Check star V: sky
+−3.4 ± 1.2 mmag per σ, RMS 8.9 -> 5.8 mmag; B: OOI none, check star FWHM
+−3.2 ± 0.9 mmag per σ.
+
+### Residuals vs observables — pier side term (P2)
+
+With a meridian flip the sensor position is not a linear observable. Add
+the pier side (sign of `ALGNM11` relative to the reference) as a step
+term, and the sensor position as the offset from its median per pier side
+(drift); flat-field errors then show up as the step, tracking drift as the
+within-side terms. One night still ties the step to time; it needs nights
+with the flip at different times or both sides at similar airmass.
 
 ### Period search from the table (P2)
 
@@ -865,7 +886,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 
 ## Suggested order
 
-1. **P2:** Light curves — residual follow-ups (sensor position via the alignment shift, joint fit over the observables). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
+1. **P2:** Light curves — pier side as a step term of the joint residual fit (sensor position and joint fit are done; HAT-P-20 has a meridian flip). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
 2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.

@@ -13,6 +13,23 @@ section of this file.
 
 ### Added
 
+- **Position on the sensor for light-curve residuals**: reduce writes the
+  mapping of every aligned frame onto the aligned grid into its header
+  (`ALGNM11` … `ALGNM23`, `core.alignment_header`; pier flip and
+  `crop_to_common_coverage` included, `shift_method="wcs"`: affine fit of
+  the WCS mapping; stacks drop it). The extraction inverts it to
+  `x_sensor` / `y_sensor` (photometry tables, `light_curves.ecsv`), which
+  replace the position on the aligned grid, where a star hardly moves, on
+  the residual sheet. Frames aligned before give NaN.
+- **Joint residual fit** (`residual_observables.joint_fit`): the residual
+  of the OOI and of its check star against airmass, FWHM, sky, sensor
+  position and the time in the night at once (weighted least squares,
+  mmag per 1σ of each observable, variance inflation factor per term:
+  > 10 means the data cannot separate it). New last column of
+  `residuals_vs_observables_*`, `residuals_joint_fit_<name>_<filter>.ecsv`
+  and a summary line per source. HAT-P-20 (one night with a meridian
+  flip): airmass, time and sensor position are not separable; the single
+  slopes of airmass and FWHM are not significant in the joint fit.
 - **Option `crop_to_common_coverage`** (`reduce_main`, `ReduceConfig`,
   `align_images`, `align_image_main`; default `False`): crops the aligned
   frames of each alignment group (per filter, the stacks across filters,

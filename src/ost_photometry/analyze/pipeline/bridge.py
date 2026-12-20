@@ -63,6 +63,8 @@ PER_FILTER_QC_COLUMNS = (
     "y_fit",
     "fwhm_image",
     "sky_background",
+    "x_sensor",
+    "y_sensor",
 )
 
 

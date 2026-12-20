@@ -34,6 +34,7 @@ from astropy.wcs import WCS
 from scipy.ndimage import shift as shift_scipy
 
 from ... import terminal_output
+from ...core.alignment_header import set_alignment_matrix, shift_alignment_matrix
 from ...core.pixel_masks import (
     fill_masked_pixels,
     resample_mask,
@@ -55,10 +56,13 @@ class AlignmentFailed(Exception):
 class FrameTransform:
     """Mapping of one frame onto the reference grid.
 
-    ``matrix`` maps frame pixels ``(x, y, 1)`` (0-based, after a pier-flip
-    rotation when ``flip``) to reference pixels; ``None`` for backends
-    without a global mapping (optical flow, WCS reprojection). ``dx`` /
-    ``dy`` are the translation in reference pixels.
+    ``matrix`` maps pixels ``(x, y, 1)`` of the unaligned frame (0-based, x
+    along NAXIS1; a pier flip, ``flip``, is part of it) to reference pixels;
+    for ``wcs`` an affine fit of the WCS mapping, ``None`` for optical flow.
+    It goes into the header of the aligned frame
+    (:mod:`ost_photometry.core.alignment_header`) so analyze can recover
+    the sensor position. ``dx`` / ``dy`` are the translation in reference
+    pixels.
     """
 
     source: str
@@ -344,11 +348,12 @@ class WcsBackend(AlignmentBackend):
     def apply(self, path, reference_path, transform):
         from .wcs_align import reproject_onto_reference
 
-        out, dx, dy = reproject_onto_reference(
+        out, dx, dy, matrix = reproject_onto_reference(
             path, reference_path, wcs_method=self.wcs_method,
             force_wcs_determination=self.force_wcs_determination, solve_dir=self.solve_dir,
         )
-        return out, FrameTransform(source=Path(path).name, method=self.name, dx=dx, dy=dy)
+        return out, FrameTransform(source=Path(path).name, method=self.name, dx=dx, dy=dy,
+                                   matrix=matrix, extra={"matrix_kind": "affine fit of the WCS mapping"})
 
 
 class OpticalFlowBackend(AlignmentBackend):
@@ -432,6 +437,7 @@ def align_frame(
             out.meta["INSTRUME"] = instrument
         out.meta["trimmed"] = True
         out.meta[ALIGN_METHOD_KEYWORD] = (backend.name, "Alignment backend (shift_method)")
+        set_alignment_matrix(out.meta, transform.matrix)
         if rm_enlarged_keyword and "enlarged" in out.meta:
             out.meta.remove("enlarged")
         cast_like(out, file_float_dtype(path))
@@ -521,6 +527,7 @@ def crop_to_common_coverage(paths: list[str | Path], *, label: str = "") -> tupl
         ccd = CCDData.read(path)
         dtype = file_float_dtype(path)
         cropped = ccdp.trim_image(ccd[ys, xs])
+        shift_alignment_matrix(cropped.meta, xs.start, ys.start)
         cropped.meta["CROPCOV"] = (
             f"{ys.start}:{ys.stop},{xs.start}:{xs.stop}",
             "Common-coverage crop (y, x)",

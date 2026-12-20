@@ -61,6 +61,36 @@ def pixel_offset_on_reference(
     return float(x1 - x0), float(y1 - y0)
 
 
+def affine_on_reference(
+    src_wcs: WCS,
+    src_shape: tuple[int, ...],
+    dst_wcs: WCS,
+    n_grid: int = 5,
+) -> list[list[float]] | None:
+    """Affine 3x3 approximation of the mapping source pixel -> destination pixel.
+
+    Least-squares fit over an ``n_grid`` x ``n_grid`` grid of source pixels
+    (0-based, x along NAXIS1) sent through the sky. Distortion beyond an
+    affine map is ignored (fine for sensor positions, not for resampling).
+    ``None`` when the points do not map.
+    """
+    ny, nx = int(src_shape[0]), int(src_shape[1])
+    gx, gy = np.meshgrid(np.linspace(0, nx - 1, n_grid), np.linspace(0, ny - 1, n_grid))
+    gx, gy = gx.ravel(), gy.ravel()
+    try:
+        x1, y1 = dst_wcs.world_to_pixel(src_wcs.pixel_to_world(gx, gy))
+    except (ValueError, TypeError):
+        return None
+    x1, y1 = np.asarray(x1, dtype=float), np.asarray(y1, dtype=float)
+    good = np.isfinite(x1) & np.isfinite(y1)
+    if good.sum() < 3:
+        return None
+    design = np.column_stack([gx[good], gy[good], np.ones(good.sum())])
+    row_x = np.linalg.lstsq(design, x1[good], rcond=None)[0]
+    row_y = np.linalg.lstsq(design, y1[good], rcond=None)[0]
+    return [row_x.tolist(), row_y.tolist(), [0.0, 0.0, 1.0]]
+
+
 def fits_has_celestial_wcs(path: str | Path) -> bool:
     """True if the primary HDU has a celestial WCS that maps corners apart."""
     path = Path(path)
@@ -355,8 +385,9 @@ def reproject_onto_reference(
     wcs_method: str = "astap",
     force_wcs_determination: bool = False,
     solve_dir: str | Path | None = None,
-) -> tuple[CCDData, float, float]:
-    """One frame reprojected onto the reference grid and its ``(dx, dy)``.
+) -> tuple[CCDData, float, float, list[list[float]] | None]:
+    """One frame reprojected onto the reference grid, its ``(dx, dy)`` and
+    the affine approximation of the pixel mapping (:func:`affine_on_reference`).
 
     Solves missing plate solutions first (``solve_dir``: working directory
     of the solver, default the frame's directory). Raises
@@ -392,7 +423,7 @@ def reproject_onto_reference(
         raise AlignmentFailed("missing celestial WCS after solve")
 
     if current_path.resolve() == reference_path.resolve():
-        return current_ccd, 0.0, 0.0
+        return current_ccd, 0.0, 0.0, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
     try:
         output_image = reproject_ccd_onto_wcs(
             current_ccd,
@@ -412,7 +443,8 @@ def reproject_onto_reference(
         indent=2,
         style_name="DETAIL",
     )
-    return output_image, float(dx), float(dy)
+    matrix = affine_on_reference(src_wcs, current_ccd.data.shape, dst_wcs)
+    return output_image, float(dx), float(dy), matrix
 
 
 def apply_wcs_align(
@@ -461,6 +493,7 @@ __all__ = [
     "ensure_celestial_wcs_on_fits",
     "fits_has_celestial_wcs",
     "pixel_offset_on_reference",
+    "affine_on_reference",
     "reproject_ccd_onto_wcs",
     "transfer_wcs",
     "transfer_wcs_from_solved_frames",

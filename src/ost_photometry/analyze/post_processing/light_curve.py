@@ -675,6 +675,10 @@ OBSERVABLE_COLUMNS = {
     "sky": "sky_background",
     "x": "x_fit",
     "y": "y_fit",
+    # position on the sensor (reduced, unaligned frame); NaN without the
+    # alignment mapping in the frame header
+    "x_sensor": "x_sensor",
+    "y_sensor": "y_sensor",
 }
 
 
@@ -758,6 +762,8 @@ def _empty_light_curves_table() -> Table:
             "sky": np.array([], dtype=float),
             "x": np.array([], dtype=float),
             "y": np.array([], dtype=float),
+            "x_sensor": np.array([], dtype=float),
+            "y_sensor": np.array([], dtype=float),
             "night_id": np.array([], dtype=np.int64),
             "mag": np.array([], dtype=float),
             "mag_err": np.array([], dtype=float),
@@ -1321,7 +1327,8 @@ def build_light_curves_table_from_flux(
     ``flux`` / ``flux_err`` come from
     :func:`~ost_photometry.analyze.post_processing.differential_light_curve.relative_flux_light_curves`;
     ``source_ids`` label the columns (the ids of the photometry tables).
-    ``observables`` maps ``fwhm`` / ``sky`` / ``x`` / ``y`` to arrays of the
+    ``observables`` maps ``fwhm`` / ``sky`` / ``x`` / ``y`` / ``x_sensor`` /
+    ``y_sensor`` to arrays of the
     same shape (see :func:`observables_from_photometry_tables`); missing
     ones are NaN.
     """

@@ -583,7 +583,7 @@ Replot one night with `3_plot_lightcurve.py`; overlay nights with
 | `plot_light_curve_objects_of_interest` | True | JD (and folded) plots for OOI under `results/lightcurves/` |
 | `plot_light_curve_calibration_objects` | False | Check-star QC (OOI vs K most variable **catalog** calibrators; OOI ids are dropped from that pool) and ensemble variability under `diagnostics/lightcurves/` |
 | `plot_light_curve_all_objects` | False | Overview raster (OOI + `light_curve_overview_n` random stars), not one PDF per star |
-| `plot_light_curve_residuals` | True | Residual sheet per OOI: differential residual vs airmass, FWHM, sky and pixel position (`diagnostics/lightcurves/residuals_vs_observables_*`) |
+| `plot_light_curve_residuals` | True | Residual sheet per OOI: differential residual vs airmass, FWHM, sky and pixel position on the sensor, plus a joint fit over all of them and the time in the night (`diagnostics/lightcurves/residuals_vs_observables_*`, `residuals_joint_fit_*.ecsv`) |
 | `light_curve_calibrator_qc_n` | 3 | How many calibrators (largest excess RMS, excluding OOI) appear on the QC panel |
 | `light_curve_quantity` | `magnitude` | Use `mag_cal_*` when present; otherwise the normalized-flux fallback (Clear / no catalog ZP). `flux` forces that fallback even when `mag_cal_*` exist. |
 | `light_curve_color` | None | e.g. `B-V` colour rows and colour light curve |
