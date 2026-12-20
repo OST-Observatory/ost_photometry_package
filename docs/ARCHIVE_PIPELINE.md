@@ -59,6 +59,7 @@ Orientation = position angle of the image +y axis, north through east
 | `reduce.grouping.plots` | timeline per telescope and night (`diagnostics/calibration_groups/`) |
 | `reduce.workflow.groups` | masters per group, lights per unit with explicit masters and pixel masks |
 | `reduce.workflow.combine` | per target: quality selection, one grid, weighted stack per camera and filter, optional camera combination; `restack_planned` re-stacks the registered frames with another selection / weighting (`align_rejected` keeps rejected frames registered for that) |
+| `archive.light_curve` | `prepare_light_curve_series`: the registered frames of a target (`stacks/<target>/aligned_lights`, `frame_quality.ecsv`) linked per filter for the photometry pipeline (one series per filter over all nights and cameras; narrow band and filters below `min_frames` left out); `series_summary.ecsv` |
 
 ## Grouping levels
 
@@ -280,3 +281,19 @@ directory as `stacks_dir` of the colour composite.
 - Moving objects: `target_grouping="archive_object"` keeps one target
   despite the motion; see "Moving objects" for the stack on the object.
 - Mount sessions are not written back to the archive (planned extension).
+
+## Light curves of an archive object
+
+`auxiliary_scripts/archive_light_curve/` runs steps 1–3 for one object
+(`1_fetch.py` in object mode: all runs of the object;
+`3_reduce_and_align.py`: every frame with stars registered onto one grid,
+no quality selection, `rm_cosmic_rays = True`, a deep stack per camera and
+filter) and then `4_light_curve.py`:
+`archive.light_curve.prepare_light_curve_series` links the registered
+frames per filter into `output/light_curve/<target>/frames/<F>/` and
+`Observation.run_pipeline(..., extraction_mode="multi")` measures them
+(calibration per image against a catalog, light-curve step with the
+differential product and the residual diagnostics). One series per filter
+over all nights and cameras: per-image calibration with colour term and the
+differential product take out camera and night differences; `cameras` /
+`exclude_cameras` restrict a series.

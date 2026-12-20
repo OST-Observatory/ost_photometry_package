@@ -13,6 +13,17 @@ section of this file.
 
 ### Added
 
+- **Light curves of archive objects** (`archive.light_curve`,
+  scripts `auxiliary_scripts/archive_light_curve/`): all frames of an object
+  from every archive run are fetched, calibrated per night, registered onto
+  one grid (`3_reduce_and_align.py`: no quality selection, cosmic rays
+  removed per frame) and measured (`4_light_curve.py`).
+  `prepare_light_curve_series` links the registered frames of a target per
+  filter (one series over all nights and cameras; narrow band and filters
+  below `min_frames` left out; `cameras` / `exclude_cameras`,
+  `include_rejected`) and writes `series_summary.ecsv`. Tested on the
+  HAT-P-20 C7 frames in the archive layout: transit and residuals as in the
+  C7 run.
 - **Position on the sensor for light-curve residuals**: reduce writes the
   mapping of every aligned frame onto the aligned grid into its header
   (`ALGNM11` … `ALGNM23`, `core.alignment_header`; pier flip and
