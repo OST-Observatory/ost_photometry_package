@@ -13,6 +13,17 @@ section of this file.
 
 ### Added
 
+- **Period search** (`light_curve_period_search`: `lombscargle`, `bls`,
+  `both`; default `none`; `analyze.post_processing.period_search`):
+  Lomb–Scargle with false-alarm probability or box least squares with SDE
+  on the differential light curve of each object of interest, without
+  flagged points and bad epochs. Writes `tables/period_search.ecsv` and
+  `diagnostics/lightcurves/periodogram_<name>_<filter>` (periodogram,
+  folds on P and 2P). Objects without an ephemeris are folded on a
+  significant measured period with at least two cycles in the baseline
+  (`light_curve_period_fold`); the folded titles say "measured". Notes for
+  daily aliases, fewer than two cycles and the P/2 trap of eclipsing
+  binaries.
 - **Archive password from the system keyring** (`ArchiveClient.login`,
   `archive.client.password_from_keyring`): without `OST_ARCHIVE_PASSWORD`
   the password of `OST_ARCHIVE_USER` comes from KWallet / GNOME Keyring

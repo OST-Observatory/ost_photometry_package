@@ -584,6 +584,9 @@ Replot one night with `3_plot_lightcurve.py`; overlay nights with
 | `plot_light_curve_calibration_objects` | False | Check-star QC (OOI vs K most variable **catalog** calibrators; OOI ids are dropped from that pool) and ensemble variability under `diagnostics/lightcurves/` |
 | `plot_light_curve_all_objects` | False | Overview raster (OOI + `light_curve_overview_n` random stars), not one PDF per star |
 | `plot_light_curve_residuals` | True | Residual sheet per OOI: differential residual vs airmass, FWHM, sky and pixel position on the sensor, plus a joint fit over all of them and the time in the night (`diagnostics/lightcurves/residuals_vs_observables_*`, `residuals_joint_fit_*.ecsv`) |
+| `light_curve_period_search` | `none` | Period search on the differential curve of each OOI: `lombscargle` (pulsating / rotating stars), `bls` (transits, eclipses), `both`. Writes `tables/period_search.ecsv` and `diagnostics/lightcurves/periodogram_*`; one terminal line per object, filter and method |
+| `light_curve_period_min` / `light_curve_period_max` | None | Trial period range (d). Default 0.05 d (Lomb–Scargle) / 0.3 d (BLS) up to the baseline / half of it. Narrow it for long baselines (> ~95 d) |
+| `light_curve_period_fold` | True | OOI without `period` / `transit_time` are folded on the significant measured period with at least two cycles in the baseline (BLS first, else smallest FAP), title "measured" |
 | `light_curve_calibrator_qc_n` | 3 | How many calibrators (largest excess RMS, excluding OOI) appear on the QC panel |
 | `light_curve_quantity` | `magnitude` | Use `mag_cal_*` when present; otherwise the normalized-flux fallback (Clear / no catalog ZP). `flux` forces that fallback even when `mag_cal_*` exist. |
 | `light_curve_color` | None | e.g. `B-V` colour rows and colour light curve |

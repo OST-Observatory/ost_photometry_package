@@ -1,0 +1,188 @@
+"""Period search on the differential light curve (Lomb–Scargle, BLS)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from astropy.table import Table
+
+from ost_photometry.analyze.post_processing.period_search import (
+    period_results_table,
+    period_series,
+    period_summary,
+    search_period,
+)
+
+SIGMA = 0.004
+T_START = 2460000.0
+
+
+def _times(nights=range(0, 40, 2), per_night=100, length=0.35):
+    return np.concatenate([T_START + n + 0.55 + np.linspace(0.0, length, per_night) for n in nights])
+
+
+def _table(t, signal, seed=1, **extra):
+    rng = np.random.default_rng(seed)
+    cols = {
+        "id": np.full(t.size, 7),
+        "filter": np.full(t.size, "V"),
+        "jd": t,
+        "bjd_tdb": t,
+        "dmag": signal + rng.normal(0.0, SIGMA, t.size),
+        "dmag_err": np.full(t.size, SIGMA),
+    }
+    cols.update(extra)
+    return Table(cols)
+
+
+def _transit(t, period=2.875, t0=T_START + 0.75, duration=0.08, depth=0.02):
+    phase = ((t - t0 + 0.5 * period) % period) - 0.5 * period
+    return np.where(np.abs(phase) < 0.5 * duration, depth, 0.0)
+
+
+def test_lomb_scargle_recovers_a_sinusoid_and_its_minimum():
+    t = _times(range(0, 16, 2))
+    period = 0.37
+    tbl = _table(t, 0.05 * np.sin(2 * np.pi * (t - T_START) / period))
+    r = search_period(tbl, "lombscargle")
+    assert r.significant and r.fap < 1e-10
+    assert abs(r.period - period) < 5e-4
+    assert r.period_err > 0
+    assert r.amplitude == pytest.approx(0.05, rel=0.05)
+    # t0 is the faintest point: sin = 1 at phase 0.25
+    phase = ((r.t0 - T_START) / period) % 1.0
+    assert phase == pytest.approx(0.25, abs=0.02)
+    assert "2P" in r.note
+    assert r.time_scale == "bjd_tdb"
+
+
+def test_bls_recovers_a_transit():
+    t = _times()
+    tbl = _table(t, _transit(t))
+    r = search_period(tbl, "bls", min_period=1.0, max_period=8.0)
+    assert r.significant and r.sde > 7
+    assert abs(r.period - 2.875) < 3 * r.period_err + 2e-3
+    assert r.amplitude == pytest.approx(0.02, rel=0.2)
+    assert 0.05 <= r.duration <= 0.12
+    offset = ((r.t0 - (T_START + 0.75) + 0.5 * 2.875) % 2.875) - 0.5 * 2.875
+    assert abs(offset) < 0.02
+    assert np.isnan(r.fap)
+
+
+@pytest.mark.parametrize("method", ["lombscargle", "bls"])
+def test_noise_is_not_significant(method):
+    t = _times()
+    r = search_period(_table(t, np.zeros(t.size), seed=3), method, min_period=1.0, max_period=4.0)
+    assert not r.significant
+
+
+def test_flagged_points_stay_out():
+    t = _times(range(0, 16, 2))
+    signal = 0.05 * np.sin(2 * np.pi * (t - T_START) / 0.37)
+    bad = np.zeros(t.size, dtype=bool)
+    bad[::7] = True
+    tbl = _table(t, np.where(bad, 1.0, signal), flag_outlier=bad,
+                 flag_epoch=np.zeros(t.size, dtype=bool))
+    series = period_series(tbl)
+    assert series[0].size == np.count_nonzero(~bad)
+    assert abs(search_period(tbl, "lombscargle").period - 0.37) < 5e-4
+
+
+def test_relative_flux_fallback_and_jd_without_bjd():
+    t = _times(range(0, 16, 2))
+    mag = 0.05 * np.sin(2 * np.pi * (t - T_START) / 0.37)
+    tbl = Table({"jd": t, "bjd_tdb": np.full(t.size, np.nan), "flux": 10 ** (-0.4 * mag),
+                 "flux_err": np.full(t.size, 0.004)})
+    _t, y, _e, scale = period_series(tbl)
+    assert scale == "jd"
+    np.testing.assert_allclose(y, mag[np.argsort(t)], atol=1e-12)
+    assert abs(search_period(tbl, "lombscargle").period - 0.37) < 5e-4
+
+
+def test_too_few_points_and_bad_method():
+    t = _times(range(1), per_night=8)
+    tbl = _table(t, np.zeros(t.size))
+    assert search_period(tbl, "lombscargle") is None
+    with pytest.raises(ValueError):
+        search_period(tbl, "fourier")
+
+
+def test_bls_on_one_night_has_no_period_range():
+    t = _times(range(1), per_night=200)
+    assert search_period(_table(t, _transit(t)), "bls") is None
+
+
+def test_long_period_note():
+    t = _times(range(0, 6, 2))
+    r = search_period(_table(t, 0.05 * np.sin(2 * np.pi * (t - T_START) / 3.5)), "lombscargle",
+                      max_period=6.0)
+    assert "half the baseline" in r.note
+    assert r.significant and not r.usable
+    assert "fewer than two cycles: no period" in period_summary(r)
+
+
+def test_one_night_trend_is_not_a_period():
+    t = _times(range(1), per_night=150, length=0.2)
+    r = search_period(_table(t, _transit(t, t0=T_START + 0.65)), "lombscargle")
+    assert r.significant and not r.usable
+    assert "one night only" in r.note and "daily aliases" not in r.note
+
+
+def test_capped_grid_is_noted(monkeypatch):
+    from ost_photometry.analyze.post_processing import period_search
+
+    monkeypatch.setattr(period_search, "MAX_FREQUENCIES", 500)
+    t = _times()
+    r = search_period(_table(t, _transit(t)), "bls")
+    assert r.periods.size == 500 and "coarsened" in r.note
+
+
+def test_results_table_round_trip(tmp_path):
+    t = _times(range(0, 16, 2))
+    r = search_period(_table(t, 0.05 * np.sin(2 * np.pi * (t - T_START) / 0.37)), "lombscargle")
+    tbl = period_results_table([(7, "star", "V", r)])
+    path = tmp_path / "period_search.ecsv"
+    tbl.write(path, format="ascii.ecsv")
+    back = Table.read(path)
+    assert back["period"][0] == pytest.approx(r.period)
+    assert bool(back["significant"][0]) and bool(back["usable"][0])
+    assert len(period_results_table([])) == 0
+
+
+def test_periodogram_sheet(tmp_path):
+    from ost_photometry.analyze.plots.lightcurve_period import plot_periodogram
+
+    t = _times()
+    tbl = _table(t, _transit(t))
+    results = [search_period(tbl, m, min_period=2.0, max_period=4.0) for m in ("lombscargle", "bls")]
+    path = plot_periodogram(tbl, str(tmp_path), source_id=7, filter_="V", name="HAT-P-x",
+                            results=results, ephemeris_period=2.875)
+    assert path.exists() and path.name == "periodogram_HAT-P-x_V.pdf"
+
+
+def test_step_measures_and_folds_objects_without_ephemeris(tmp_path, monkeypatch):
+    from ost_photometry.analyze.pipeline.config import PipelineConfig
+    from ost_photometry.analyze.pipeline.steps import light_curve as step_module
+
+    calls = []
+    monkeypatch.setattr(step_module, "start_plot_process",
+                        lambda target, args=(), kwargs=None: calls.append((target, args, kwargs)))
+    t = _times()
+    tbl = _table(t, _transit(t))
+    tbl["object_name"] = "planet"
+    config = PipelineConfig()
+    config.light_curve_period_search = "both"
+    config.light_curve_period_min, config.light_curve_period_max = 2.0, 4.0
+    obj = SimpleNamespace(name="planet", correlated_id=7, period="?", transit_time="?")
+    context = SimpleNamespace(filter_list=["V"])
+    measured = step_module.LightCurveStep()._period_search(tbl, context, config, str(tmp_path), [obj])
+    period, t0, duration, label = measured["planet"]
+    assert abs(period - 2.875) < 0.02 and duration is not None
+    assert "measured, bls" in label
+    assert (tmp_path / "tables" / "period_search.ecsv").exists()
+    assert [c[2]["name"] for c in calls] == ["planet"]
+
+    config.light_curve_period_fold = False
+    assert step_module.LightCurveStep()._period_search(tbl, context, config, str(tmp_path), [obj]) == {}

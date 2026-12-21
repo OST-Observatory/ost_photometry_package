@@ -503,6 +503,18 @@ class LightCurveConfig:
     #: Residual sheet per OOI: differential residual vs airmass, FWHM, sky
     #: and pixel position (``diagnostics/lightcurves/residuals_vs_observables_*``).
     plot_light_curve_residuals: bool = True
+    #: Period search on the differential light curve of each object of
+    #: interest (``tables/period_search.ecsv``,
+    #: ``diagnostics/lightcurves/periodogram_*``): Lomb–Scargle (pulsating /
+    #: rotating stars), BLS (transits, eclipses), both, or off.
+    light_curve_period_search: Literal["none", "lombscargle", "bls", "both"] = "none"
+    #: Trial period range in days (``None``: 0.05 d Lomb–Scargle / 0.3 d BLS
+    #: up to the baseline / half the baseline).
+    light_curve_period_min: float | None = None
+    light_curve_period_max: float | None = None
+    #: Fold the plots on a significant measured period when the object has
+    #: no ``period`` / ``transit_time`` of its own.
+    light_curve_period_fold: bool = True
     #: Phase-bin width (0–1) or number of phase bins (≥ 1) for folded curves.
     light_curve_binning_factor: float | None = None
     light_curve_quantity: Literal["magnitude", "flux"] = "magnitude"

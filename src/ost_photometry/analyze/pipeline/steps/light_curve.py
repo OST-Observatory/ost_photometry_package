@@ -81,6 +81,19 @@ def _ooi_id_name_pairs(objects_of_interest: list, filter_: str) -> list[tuple[in
     return pairs
 
 
+def _ooi_object(objects_of_interest: list, oid: int, name: str, filter_: str):
+    """The object of interest with photometry id ``oid`` or ``name``."""
+    return next(
+        (
+            o
+            for o in objects_of_interest or []
+            if int(ooi_photometry_id(o, filter_=filter_) or -1) == oid
+            or str(getattr(o, "name", "")) == name
+        ),
+        None,
+    )
+
+
 def _ooi_ephemerides(objects_of_interest: list, filter_: str) -> dict[int, tuple]:
     """``{photometry id: (period d, t0 BJD_TDB, duration d or None)}`` of
     objects with an ephemeris (duration from ``transit_duration`` in hours)."""
@@ -375,6 +388,10 @@ class LightCurveStep(base.PipelineStep):
             style_name="INFO",
         )
 
+        measured = {}
+        if config.light_curve_period_search != "none":
+            measured = self._period_search(lc, context, config, output_dir, objects_of_interest)
+
         self._plot_views(
             lc,
             context,
@@ -382,8 +399,92 @@ class LightCurveStep(base.PipelineStep):
             output_dir,
             objects_of_interest,
             cal_ids_all,
+            measured_periods=measured,
         )
         return context
+
+    def _period_search(
+        self,
+        lc: Table,
+        context: AnalysisContext,
+        config: PipelineConfig,
+        output_dir: str,
+        objects_of_interest: list,
+    ) -> dict[str, tuple]:
+        """Period search per object of interest and filter.
+
+        Writes ``tables/period_search.ecsv`` and one periodogram sheet per
+        object and filter. Returns ``{object name: (period, t0, duration or
+        None, label)}`` for objects with a significant period, for folding
+        when they have no ephemeris: a significant BLS result with at least
+        two cycles in the baseline first (box
+        duration known), else the Lomb–Scargle result with the smallest FAP.
+        """
+        from ...plots.lightcurve_period import plot_periodogram
+        from ...post_processing.period_search import (
+            period_results_table,
+            period_summary,
+            search_period,
+        )
+
+        choice = config.light_curve_period_search
+        methods = ("lombscargle", "bls") if choice == "both" else (choice,)
+        filters = set(np.asarray(lc["filter"]).astype(str))
+        rows = []
+        best: dict[str, tuple] = {}
+        terminal_output.print_to_terminal("Period search (differential light curve)", indent=1)
+        for filter_ in context.filter_list:
+            if filter_ not in filters or filter_ == config.light_curve_color:
+                continue
+            for oid, name in _ooi_id_name_pairs(objects_of_interest, filter_):
+                sub = lc[(np.asarray(lc["id"]).astype(int) == oid)
+                         & (np.asarray(lc["filter"]).astype(str) == filter_)]
+                results = []
+                for method in methods:
+                    result = search_period(
+                        sub, method,
+                        min_period=config.light_curve_period_min,
+                        max_period=config.light_curve_period_max,
+                    )
+                    if result is None:
+                        terminal_output.print_to_terminal(
+                            f"{name} ({filter_}) {method}: too few clean points or no "
+                            "usable period range", indent=2, style_name="WARNING")
+                        continue
+                    results.append(result)
+                    rows.append((oid, name, filter_, result))
+                    terminal_output.print_to_terminal(
+                        f"{name} ({filter_}) {period_summary(result)}", indent=2,
+                        style_name="INFO" if result.usable else "WARNING")
+                    if not result.usable:
+                        continue
+                    rank = ((0, -result.sde) if result.method == "bls" else (1, result.fap))
+                    if name not in best or rank < best[name][0]:
+                        duration = result.duration if result.method == "bls" else None
+                        label = (f"P = {result.period:.6g} ± {result.period_err:.2g} d "
+                                 f"(measured, {result.method}, {filter_})")
+                        best[name] = (rank, (result.period, result.t0, duration, label))
+                if results:
+                    obj = _ooi_object(objects_of_interest, oid, name, filter_)
+                    start_plot_process(
+                        plot_periodogram,
+                        (lc, output_dir),
+                        {
+                            "source_id": oid,
+                            "filter_": filter_,
+                            "name": name,
+                            "results": results,
+                            "ephemeris_period": _parse_period(getattr(obj, "period", None)),
+                            "file_type": config.file_type_plots,
+                        },
+                    )
+        if rows:
+            path = tables_dir(output_dir) / "period_search.ecsv"
+            period_results_table(rows).write(str(path), format="ascii.ecsv", overwrite=True)
+            terminal_output.print_to_terminal(f"Wrote {path.name} ({len(rows)} rows)", indent=1)
+        if not config.light_curve_period_fold:
+            return {}
+        return {name: entry for name, (_rank, entry) in best.items()}
 
     def _add_differential_product(
         self,
@@ -494,8 +595,13 @@ class LightCurveStep(base.PipelineStep):
         output_dir: str,
         objects_of_interest: list,
         cal_ids_all: set[int],
+        measured_periods: dict[str, tuple] | None = None,
         ) -> None:
+        """Plots per filter. ``measured_periods`` (``{name: (P, t0, duration,
+        label)}``, from the period search) fold objects without an ephemeris."""
         from ...plots import lightcurves as lc_plots
+
+        measured_periods = measured_periods or {}
 
         mag_sys = table_magnitude_system(lc)
         file_type = config.file_type_plots
@@ -521,17 +627,13 @@ class LightCurveStep(base.PipelineStep):
 
             if config.plot_light_curve_objects_of_interest:
                 for oid, name in ooi_pairs:
-                    obj = next(
-                        (
-                            o
-                            for o in objects_of_interest
-                            if int(ooi_photometry_id(o, filter_=filter_) or -1) == oid
-                            or str(getattr(o, "name", "")) == name
-                        ),
-                        None,
-                    )
+                    obj = _ooi_object(objects_of_interest, oid, name, filter_)
                     tt = getattr(obj, "transit_time", None) if obj is not None else None
                     per = _parse_period(getattr(obj, "period", None) if obj else None)
+                    period_label = None
+                    if (per is None or tt in (None, "?")) and name in measured_periods:
+                        per, tt, _duration, period_label = measured_periods[name]
+                        tt = repr(float(tt))
                     start_plot_process(
                         plot_from_light_curves_table,
                         (lc, oid, filter_, output_dir),
@@ -545,6 +647,7 @@ class LightCurveStep(base.PipelineStep):
                             "phase_cycles": config.light_curve_phase_cycles,
                             "show_airmass": config.light_curve_show_airmass,
                             "magnitude_system": mag_sys,
+                            "period_label": period_label,
                         },
                     )
 
@@ -567,6 +670,10 @@ class LightCurveStep(base.PipelineStep):
                 )
 
                 ephemerides = _ooi_ephemerides(objects_of_interest, filter_)
+                for oid, name in ooi_pairs:
+                    if oid not in ephemerides and name in measured_periods:
+                        per_m, t0_m, duration_m, _label = measured_periods[name]
+                        ephemerides[oid] = (per_m, t0_m, duration_m)
                 start_plot_process(
                     plot_residuals_vs_observables,
                     (lc, output_dir),

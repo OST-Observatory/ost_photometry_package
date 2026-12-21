@@ -1878,8 +1878,11 @@ def plot_from_light_curves_table(
     phase_cycles: int = 1,
     show_airmass: bool = True,
     magnitude_system: str | None = None,
+    period_label: str | None = None,
 ) -> None:
     """JD (and folded, if period/t0) plots for one source from the long table.
+
+    ``period_label`` replaces ``P = … d`` in the folded titles.
 
     With a differential product (finite ``dflux``) the same views are also
     written as ``lightcurve_diff_*`` (OOI / quiet comparison ensemble).
@@ -1935,6 +1938,7 @@ def plot_from_light_curves_table(
                 phase_cycles=phase_cycles,
                 magnitude_system=mag_sys,
                 product=product,
+                period_label=period_label,
             )
 
 

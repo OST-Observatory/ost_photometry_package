@@ -723,8 +723,13 @@ def light_curve_fold_from_table(
     phase_cycles: int = 1,
     magnitude_system: str = "vega",
     product: str = "default",
+    period_label: str | None = None,
 ) -> Path:
-    """Folded light curve vs phase (0–1, optionally wrapped to 0–2)."""
+    """Folded light curve vs phase (0–1, optionally wrapped to 0–2).
+
+    ``period_label`` replaces ``P = … d`` in the title (e.g. a measured
+    period with its uncertainty).
+    """
     y, e, qty = _series_y(tbl, product)
     t_use = _fold_times(tbl, time_scale)
     phase = fold_phase(t_use, transit_time_bjd_tdb(transit_time), period)
@@ -772,7 +777,7 @@ def light_curve_fold_from_table(
     kind = "Folded differential" if product == "differential" else "Folded"
     ax.set_title(
         f"{kind} — {_sanitize_filename(name_object)} ({filter_}); "
-        f"P = {float(period):.6g} d",
+        f"{period_label or f'P = {float(period):.6g} d'}",
         fontsize=_TITLE_FS,
     )
     ax.tick_params(labelsize=_TICK_FS)

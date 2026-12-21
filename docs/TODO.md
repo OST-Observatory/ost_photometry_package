@@ -402,7 +402,7 @@ excess 0).
 
 `flag_epoch` / `flag_epoch_reason` (`ensemble_incomplete`, `transparency`
 vs the night's extinction trend, `ensemble_scatter`), plotted distinct from
-per-star outliers. Not yet used by the period search / folded binning.
+per-star outliers. Used by the period search; not yet by the folded binning.
 
 ### Inflate photometric uncertainties — done
 
@@ -523,17 +523,28 @@ of transit the step follows time (VIF 81). Next: several nights with flips
 at different times; a per-star flat correction would need the step of
 many stars across the field.
 
-### Period search from the table (P2)
+### Period search from the table — done
 
-`period` / \(t_0\) are still typed into the C7 script. Lomb–Scargle (or BLS
-for eclipses) on the **differential** curve (smallest extra scatter), with a
-false-alarm probability, then fold on the peak. Report the same \(P\) on the
-catalog-transformed fold so students see depth on a mag scale vs a cleaner
-relative curve. Teaching core: measure \(P\), do not paste it.
-
-**Direction:** optional step/helper reading `light_curves.ecsv`; write
-periodogram PDF under `diagnostics/lightcurves/` and annotate the folded
-science plot. Default off for non-C7 runs.
+`light_curve_period_search` (`none` default, `lombscargle`, `bls`, `both`;
+`post_processing/period_search.py`) on `dmag` of `light_curves.ecsv`
+(relative flux for Clear), without `flag_outlier` / `flag_saturated` /
+`flag_epoch` points. Lomb–Scargle: FAP (Baluev), semi-amplitude, \(t_0\) at
+the faintest point, \(\sigma_P\) after Horne & Baliunas; BLS (likelihood):
+SDE > 7, depth, duration, mid-transit \(t_0\), \(\sigma_P\) from the peak
+half width; frequency step \(1/(10T)\) resp. \(d_\mathrm{min}/T^2\), at most
+10⁶ trial periods (note to narrow the range beyond ~95 d baseline). Notes:
+fewer than two cycles, one night, daily aliases \(1/|1/P \pm 1\,\mathrm{d}^{-1}|\),
+and for Lomb–Scargle the P/2 trap of eclipsing binaries.
+`tables/period_search.ecsv`, `diagnostics/lightcurves/periodogram_*`
+(periodogram, folds on P and 2P; ephemeris period dashed). Objects
+without `period` / `transit_time` are folded on the significant measured
+period with at least two cycles in the baseline (BLS first, else smallest FAP; `light_curve_period_fold`), both
+products (catalog-transformed and differential), title "measured"; a BLS
+duration also sets the eclipse window of the residual sheet. Tested on
+synthetic data only so far (sinusoid, transit, eclipsing binary with
+unequal minima: both methods find P/2, the 2P fold shows the two minima)
+and on the one-night HAT-P-20 C7 curve (Lomb–Scargle FAP 10⁻⁵⁰ for the
+transit, P 0.12 d < half a baseline: "no period", BLS: no range). Next: a multi-night archive series; enable it in the C7 script.
 
 ### Colour vs phase (P2)
 
@@ -897,7 +908,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Light curves — period search (Lomb–Scargle / BLS) from `light_curves.ecsv`; colour vs phase; simple \(\chi^2\) shape overlay.
+6. **P2:** Light curves — colour vs phase; simple \(\chi^2\) shape overlay (period search from `light_curves.ecsv` done).
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
 9. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
