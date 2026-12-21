@@ -546,14 +546,24 @@ unequal minima: both methods find P/2, the 2P fold shows the two minima)
 and on the one-night HAT-P-20 C7 curve (Lomb–Scargle FAP 10⁻⁵⁰ for the
 transit, P 0.12 d < half a baseline: "no period", BLS: no range). Next: a multi-night archive series; enable it in the C7 script.
 
-### Colour vs phase (P2)
+### Colour vs phase — done
 
-Colour vs JD exists (`light_curve_color`, e.g. \(B-V\)). Colour vs **phase**
-distinguishes eclipse (minimum cooler) from pulsation (colour tracks
-brightness).
-
-**Direction:** one extra view of the colour rows already in the long table,
-folded with the same \(P\) / \(t_0\) as the magnitude curve.
+`results/lightcurves/lightcurve_color_phase_<name>_<colour>`
+(`plot_light_curve_color_phase`, with `light_curve_color` and a given or
+measured period; `post_processing/color_phase.py`): both bands and the
+colour against phase (minimum at 0, zoomed to the covered phases), colour
+against brightness with a weighted line and an airmass term. Colour:
+differential `dmag_f1 − dmag_f2` (level from the catalog colour rows),
+catalog colour only without the differential product — on HAT-P-20 the
+catalog colour gave a false slope through the transit (−0.22 ± 0.05),
+the differential one none. Brightness axis: error-weighted mean of both
+bands, whose noise does not correlate with the colour noise; against Δm₂
+alone the band-2 noise fakes a negative slope (−σ²/Var(Δm₂)) on flat
+curves. Slope and airmass term are converted to fixed m₂
+(÷ (1 − w₁ s̄)). HAT-P-20 C7: d(B−V)/dV = +0.09 ± 0.05 (limb darkening:
+transit deeper in B), airmass term −28 ± 5 mmag per airmass (colour
+extinction between object and ensemble). Terminal line per OOI also
+without a period.
 
 ### Simple shape benchmark (P2)
 
@@ -908,7 +918,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Light curves — colour vs phase; simple \(\chi^2\) shape overlay (period search from `light_curves.ecsv` done).
+6. **P2:** Light curves — simple \(\chi^2\) shape overlay (period search and colour vs phase done).
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
 9. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.

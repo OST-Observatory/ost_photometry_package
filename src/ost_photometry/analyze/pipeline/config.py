@@ -503,6 +503,10 @@ class LightCurveConfig:
     #: Residual sheet per OOI: differential residual vs airmass, FWHM, sky
     #: and pixel position (``diagnostics/lightcurves/residuals_vs_observables_*``).
     plot_light_curve_residuals: bool = True
+    #: Colour sheet per OOI with ``light_curve_color`` and a period (given or
+    #: measured): both bands and the colour vs phase, colour vs brightness
+    #: (``results/lightcurves/lightcurve_color_phase_*``).
+    plot_light_curve_color_phase: bool = True
     #: Period search on the differential light curve of each object of
     #: interest (``tables/period_search.ecsv``,
     #: ``diagnostics/lightcurves/periodogram_*``): Lomb–Scargle (pulsating /

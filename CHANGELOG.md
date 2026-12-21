@@ -13,6 +13,15 @@ section of this file.
 
 ### Added
 
+- **Colour vs phase** (`plot_light_curve_color_phase`,
+  `analyze.post_processing.color_phase`): with `light_curve_color` and a
+  given or measured period, `lightcurve_color_phase_<name>_<colour>` shows
+  both bands and the colour against phase and the colour against
+  brightness with a weighted slope d(colour)/dm and an airmass term
+  (colour extinction): pulsation, eclipse or transit. The colour is the
+  differential one (`dmag` of both bands); the brightness axis is the
+  error-weighted mean of both bands, so the noise of one band cannot fake
+  a slope.
 - **Period search** (`light_curve_period_search`: `lombscargle`, `bls`,
   `both`; default `none`; `analyze.post_processing.period_search`):
   Lomb–Scargle with false-alarm probability or box least squares with SDE

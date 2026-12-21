@@ -486,6 +486,32 @@ class LightCurveStep(base.PipelineStep):
             return {}
         return {name: entry for name, (_rank, entry) in best.items()}
 
+    def _color_phase(self, lc, config, output_dir, oid, name, transit_time, period, period_label):
+        """Colour sheet and colour slope line of one object of interest."""
+        from ...plots.lightcurve_color import plot_color_phase
+        from ...post_processing.color_phase import color_magnitude_slope, color_slope_summary
+
+        color = config.light_curve_color
+        slope = color_magnitude_slope(lc, oid, color)
+        if slope is not None:
+            terminal_output.print_to_terminal(f"Colour {name}: {color_slope_summary(slope)}", indent=2)
+        if period is None or transit_time in (None, "?"):
+            return
+        start_plot_process(
+            plot_color_phase,
+            (lc, output_dir),
+            {
+                "source_id": oid,
+                "color": color,
+                "name": name,
+                "transit_time": transit_time,
+                "period": period,
+                "period_label": period_label,
+                "file_type": config.file_type_plots,
+                "time_scale": config.light_curve_time_scale,
+            },
+        )
+
     def _add_differential_product(
         self,
         lc: Table,
@@ -650,6 +676,8 @@ class LightCurveStep(base.PipelineStep):
                             "period_label": period_label,
                         },
                     )
+                    if filter_ == color and config.plot_light_curve_color_phase:
+                        self._color_phase(lc, config, output_dir, oid, name, tt, per, period_label)
 
             if "ens_offset" in lc.colnames:
                 start_plot_process(
