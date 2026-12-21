@@ -565,14 +565,41 @@ transit deeper in B), airmass term −28 ± 5 mmag per airmass (colour
 extinction between object and ensemble). Terminal line per OOI also
 without a period.
 
-### Simple shape benchmark (P2)
+### Simple shape benchmark — done
 
-No MCMC. Overlay a constant, optionally a sinusoid or trapezoid minimum, with
-\(\chi^2/\nu\) in the annotation. Enough to read “flat vs variable” and
-“period fit vs noise”.
+`plot_light_curve_shape_models` (default on; `post_processing/shape_models.py`):
+constant, and with a period (given or measured) a sinusoid and a trapezoid
+minimum (grid in centre ±0.02, total duration — narrowed by
+`transit_duration` / the BLS duration —, ingress fraction) on the
+differential curve; χ²/ν, p, BIC = χ² + k ln N, ΔBIC against the best.
+`diagnostics/lightcurves/shape_models_<name>_<filter>` (models over the
+data, the science PDF stays the data), `tables/shape_fits.ecsv`, a
+terminal line. HAT-P-20 C7 V: trapezoid χ²/ν 0.94, depth 22.8 mmag, 1.85 h;
+constant ΔBIC +996, sinusoid +414. An ensemble star (id 12) also "prefers"
+a trapezoid: its pier-flip step — the benchmark cannot tell systematics
+from the star.
 
-**Direction:** optional; science PDF stays the data. Do not couple this to
-isochrone MCMC.
+### Pier-flip flat correction (P2)
+
+HAT-P-20 C7 (archive frames, December 2026), window ±32 min around the
+meridian flip: all stars +16 mmag (V) / +28 mmag (B) fainter (common, FWHM
+3.9 → 4.2 px; cancels in every relative calibration). Star-wise steps
+against that common mode scatter by 29 / 23 mmag (errors ~2 mmag), mostly
+linear in the displacement on the sensor: +21 ± 1 (V) / +16 ± 1 (B) mmag
+per 1000 px in y — an antisymmetric flat error of ~2 % per 1000 px (cf.
+day-to-day flat variations ±1.5–2 %); 15 / 11 mmag left after the
+gradient. The flip rotates the field by 180° about ~(1592, 1063); the OOI
+sits near it (1514, 1031 → 1671, 1096): own step ~1.4 mmag predicted,
++1.8 measured in `dmag`. The catalog zero point rests on 11–12 stars per
+frame (of 57 GaiaXP candidates): it moves by ~7 mmag → the jump in the
+catalog-transformed curve.
+
+**Direction:** optional step after correlation, before calibration: per
+filter, fit the odd part (linear, cubic in x/y) of the flat error from the
+steps of all stars measured on both sides, correct `mag_inst` of one side.
+Only the odd part causes steps (even terms — vignetting — map onto
+themselves). Also check why only 11–12 of 57 calibrators are used per frame
+(ZP error ~ 29 mmag / √N).
 
 ### APER vs PSF as two curves (P3)
 
@@ -918,7 +945,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Light curves — simple \(\chi^2\) shape overlay (period search and colour vs phase done).
+6. **P2:** Light curves — pier-flip flat correction (odd flat error from the stars across the flip) and the calibrator count per frame (period search, colour vs phase, shape benchmark done).
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
 9. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.

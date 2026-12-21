@@ -13,6 +13,12 @@ section of this file.
 
 ### Added
 
+- **Shape benchmark** (`plot_light_curve_shape_models`, default on;
+  `analyze.post_processing.shape_models`): constant, and with a given or
+  measured period a sinusoid and a trapezoid minimum, fitted to the
+  differential light curve of each object of interest with χ²/ν, p and
+  BIC. `diagnostics/lightcurves/shape_models_<name>_<filter>`,
+  `tables/shape_fits.ecsv`, one terminal line.
 - **Colour vs phase** (`plot_light_curve_color_phase`,
   `analyze.post_processing.color_phase`): with `light_curve_color` and a
   given or measured period, `lightcurve_color_phase_<name>_<colour>` shows

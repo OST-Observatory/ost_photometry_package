@@ -486,6 +486,41 @@ class LightCurveStep(base.PipelineStep):
             return {}
         return {name: entry for name, (_rank, entry) in best.items()}
 
+    def _shape_models(self, lc, config, output_dir, oid, name, filter_, transit_time, period, duration):
+        """Shape benchmark of one object and filter: terminal line, sheet,
+        rows for ``shape_fits.ecsv``."""
+        from ...plots.lightcurve_shape import plot_shape_models
+        from ...plots.lightcurves import transit_time_bjd_tdb
+        from ...post_processing.shape_models import best_fit, fit_shapes, shape_summary
+
+        t0 = None
+        if period is not None and transit_time not in (None, "?"):
+            try:
+                t0 = transit_time_bjd_tdb(transit_time)
+            except ValueError:
+                t0 = None
+        sub = lc[(np.asarray(lc["id"]).astype(int) == int(oid))
+                 & (np.asarray(lc["filter"]).astype(str) == filter_)]
+        fits = fit_shapes(sub, period=period if t0 is not None else None, t0=t0, duration=duration)
+        if not fits:
+            return []
+        terminal_output.print_to_terminal(f"Shape {name} ({filter_}): {shape_summary(fits)}", indent=2)
+        start_plot_process(
+            plot_shape_models,
+            (lc, output_dir),
+            {
+                "source_id": oid,
+                "filter_": filter_,
+                "name": name,
+                "fits": fits,
+                "period": period if t0 is not None else None,
+                "t0": t0,
+                "file_type": config.file_type_plots,
+            },
+        )
+        best = best_fit(fits)
+        return [(oid, name, filter_, f, f is best) for f in fits]
+
     def _color_phase(self, lc, config, output_dir, oid, name, transit_time, period, period_label):
         """Colour sheet and colour slope line of one object of interest."""
         from ...plots.lightcurve_color import plot_color_phase
@@ -643,6 +678,7 @@ class LightCurveStep(base.PipelineStep):
         rng = np.random.default_rng(0)
         all_ids = {int(i) for i in np.unique(np.asarray(lc["id"]).astype(int))}
         stats_parts: list[Table] = []
+        shape_rows: list = []
 
         for filter_ in filters:
             ooi_pairs = _ooi_id_name_pairs(objects_of_interest, filter_)
@@ -657,8 +693,11 @@ class LightCurveStep(base.PipelineStep):
                     tt = getattr(obj, "transit_time", None) if obj is not None else None
                     per = _parse_period(getattr(obj, "period", None) if obj else None)
                     period_label = None
+                    hours = getattr(obj, "transit_duration", None) if obj is not None else None
+                    duration = _parse_period(hours)
+                    duration = duration / 24.0 if duration else None
                     if (per is None or tt in (None, "?")) and name in measured_periods:
-                        per, tt, _duration, period_label = measured_periods[name]
+                        per, tt, duration, period_label = measured_periods[name]
                         tt = repr(float(tt))
                     start_plot_process(
                         plot_from_light_curves_table,
@@ -678,6 +717,9 @@ class LightCurveStep(base.PipelineStep):
                     )
                     if filter_ == color and config.plot_light_curve_color_phase:
                         self._color_phase(lc, config, output_dir, oid, name, tt, per, period_label)
+                    if filter_ != color and config.plot_light_curve_shape_models:
+                        shape_rows.extend(self._shape_models(
+                            lc, config, output_dir, oid, name, filter_, tt, per, duration))
 
             if "ens_offset" in lc.colnames:
                 start_plot_process(
@@ -783,6 +825,12 @@ class LightCurveStep(base.PipelineStep):
                 str(tables_dir(output_dir) / CALIBRATOR_STATS_FILENAME),
                 format="ascii.ecsv",
                 overwrite=True,
+            )
+        if shape_rows:
+            from ...post_processing.shape_models import shape_fits_table
+
+            shape_fits_table(shape_rows).write(
+                str(tables_dir(output_dir) / "shape_fits.ecsv"), format="ascii.ecsv", overwrite=True
             )
 
 

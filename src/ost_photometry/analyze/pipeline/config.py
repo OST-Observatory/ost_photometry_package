@@ -507,6 +507,10 @@ class LightCurveConfig:
     #: measured): both bands and the colour vs phase, colour vs brightness
     #: (``results/lightcurves/lightcurve_color_phase_*``).
     plot_light_curve_color_phase: bool = True
+    #: Simple shape benchmark per OOI and filter: constant, and with a
+    #: period sinusoid and trapezoid minimum, χ²/ν and BIC
+    #: (``diagnostics/lightcurves/shape_models_*``, ``tables/shape_fits.ecsv``).
+    plot_light_curve_shape_models: bool = True
     #: Period search on the differential light curve of each object of
     #: interest (``tables/period_search.ecsv``,
     #: ``diagnostics/lightcurves/periodogram_*``): Lomb–Scargle (pulsating /
