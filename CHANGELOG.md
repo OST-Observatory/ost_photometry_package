@@ -41,6 +41,11 @@ section of this file.
   and a summary line per source. HAT-P-20 (one night with a meridian
   flip): airmass, time and sensor position are not separable; the single
   slopes of airmass and FWHM are not significant in the joint fit.
+- **Pier side in the joint residual fit**: `pier_flip` per row of
+  `light_curves.ecsv` (frame rotated by more than 90° against the
+  reference, from the alignment mapping). With frames from both sides the
+  sensor position enters as a step in mmag (flat-field difference between
+  the two sensor regions). HAT-P-20: check star step −16.6 ± 2.6 mmag in V.
 - **Option `crop_to_common_coverage`** (`reduce_main`, `ReduceConfig`,
   `align_images`, `align_image_main`; default `False`): crops the aligned
   frames of each alignment group (per filter, the stacks across filters,

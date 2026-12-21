@@ -65,6 +65,7 @@ PER_FILTER_QC_COLUMNS = (
     "sky_background",
     "x_sensor",
     "y_sensor",
+    "pier_flip",
 )
 
 

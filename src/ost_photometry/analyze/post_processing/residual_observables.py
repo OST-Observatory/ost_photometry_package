@@ -255,6 +255,11 @@ class JointFitTerm:
     vif: float
 
     @property
+    def step(self) -> bool:
+        """Binary term (pier side): ``coefficient`` is the step in mag."""
+        return self.name == "pier_flip"
+
+    @property
     def separable(self) -> bool:
         return bool(np.isfinite(self.vif) and self.vif <= VIF_LIMIT)
 
@@ -303,6 +308,35 @@ def time_in_night_hours(sub: Table) -> np.ndarray:
     return out
 
 
+def _add_pier_side(sub: Table, used: np.ndarray, columns: dict, values: dict) -> list[str]:
+    """Pier side as a step term when the used points come from both sides.
+
+    After a meridian flip a star sits on the mirrored sensor position, so
+    the sensor position is a two-valued switch, not a linear observable.
+    It enters as the step (0 = side of the reference frame, 1 = the other
+    side): a flat-field error between the two sensor regions. The drift
+    within a side is left out: tracking drift is nearly linear in time, and
+    a per-side drift plus time would reproduce the step exactly. Returns
+    the observables replaced by the step.
+    """
+    if "pier_flip" not in sub.colnames:
+        return []
+    flip = np.asarray(sub["pier_flip"], dtype=float)
+    sides = set(np.unique(flip[used & np.isfinite(flip)]).tolist())
+    if sides != {0.0, 1.0}:
+        return []
+    replaced = [c for c in ("x_sensor", "y_sensor") if c in columns]
+    for col in replaced:
+        del columns[col], values[col]
+    time_label = columns.pop("time_in_night")
+    time_values = values.pop("time_in_night")
+    columns["pier_flip"] = "Pier side (step after flip)"
+    values["pier_flip"] = flip
+    columns["time_in_night"] = time_label
+    values["time_in_night"] = time_values
+    return replaced
+
+
 def joint_fit(sub: Table, residuals: ObservableResiduals) -> JointFit | None:
     """Residual against all observables and the time in the night at once.
 
@@ -312,8 +346,9 @@ def joint_fit(sub: Table, residuals: ObservableResiduals) -> JointFit | None:
     standardised observables; coefficient errors from the covariance, scaled
     by ``sqrt(chi2_red)`` when the scatter exceeds the errors. The variance
     inflation factor of each term shows whether the data can separate it
-    from the others. Uses the same points as the single trends; observables
-    without data or constant are dropped. ``None`` with fewer than three
+    from the others. With frames from both sides of the pier the side is a
+    step term in place of the sensor position (:func:`_add_pier_side`). Uses the same points as the single trends;
+    observables without data or constant are dropped. ``None`` with fewer than three
     points more than coefficients.
     """
     from scipy import stats
@@ -328,7 +363,8 @@ def joint_fit(sub: Table, residuals: ObservableResiduals) -> JointFit | None:
     }
     r = np.asarray(residuals.residual, dtype=float)
     used = np.asarray(residuals.used, dtype=bool) & np.isfinite(r)
-    dropped = [c for c, v in values.items() if np.count_nonzero(used & np.isfinite(v)) < _MIN_TREND_POINTS]
+    replaced_by_step = _add_pier_side(sub, used, columns, values)
+    dropped = list(replaced_by_step) + [c for c, v in values.items() if np.count_nonzero(used & np.isfinite(v)) < _MIN_TREND_POINTS]
     names = [c for c in columns if c not in dropped]
     rows = used.copy()
     for c in names:
@@ -409,7 +445,8 @@ def joint_fit_table(fit: JointFit, *, source_id: int, role: str, filter_: str) -
 def joint_fit_summary(fit: JointFit) -> str:
     """One line: significant, separable terms and the RMS before / after."""
     found = [
-        f"{t.name} {1e3 * t.coefficient_std:+.1f}±{1e3 * t.coefficient_std_err:.1f}"
+        (f"pier-side step {1e3 * t.coefficient:+.1f}±{1e3 * t.coefficient_err:.1f} mmag" if t.step
+         else f"{t.name} {1e3 * t.coefficient_std:+.1f}±{1e3 * t.coefficient_std_err:.1f}")
         for t in fit.terms if t.significant and t.separable
     ]
     tangled = [t.name for t in fit.terms if not t.separable]

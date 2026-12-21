@@ -508,14 +508,20 @@ look significant); RMS 3.8 -> 3.4 mmag. Check star V: sky
 −3.4 ± 1.2 mmag per σ, RMS 8.9 -> 5.8 mmag; B: OOI none, check star FWHM
 −3.2 ± 0.9 mmag per σ.
 
-### Residuals vs observables — pier side term (P2)
+### Residuals vs observables — pier side term — done
 
-With a meridian flip the sensor position is not a linear observable. Add
-the pier side (sign of `ALGNM11` relative to the reference) as a step
-term, and the sensor position as the offset from its median per pier side
-(drift); flat-field errors then show up as the step, tracking drift as the
-within-side terms. One night still ties the step to time; it needs nights
-with the flip at different times or both sides at similar airmass.
+`pier_flip` per row (alignment mapping rotated by more than 90° against
+the reference; extraction, bridge, `light_curves.ecsv`). With both sides
+among the used points the joint fit takes the pier side as a step (mmag)
+in place of the sensor position; a per-side drift was tried and dropped:
+tracking drift is nearly linear in time, so drift per side plus time
+reproduce the step exactly (VIF ∞). HAT-P-20 C7 (December 2026): check star
+V (x on sensor 1100 / 2100 px) step −16.6 ± 2.6 mmag, VIF 4.9, p = 2·10⁻⁹
+— a flat-field difference between the two sensor regions (cf. the
+day-to-day flat variations of ±1.5–2 %); OOI: flip during the transit, out
+of transit the step follows time (VIF 81). Next: several nights with flips
+at different times; a per-star flat correction would need the step of
+many stars across the field.
 
 ### Period search from the table (P2)
 
@@ -886,7 +892,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 
 ## Suggested order
 
-1. **P2:** Light curves — pier side as a step term of the joint residual fit (sensor position and joint fit are done; HAT-P-20 has a meridian flip). Honest \(\sigma\), residuals vs airmass/FWHM/sky/\(x,y\), differential product, quiet ensemble and `flag_epoch` are done.
+1. **Done:** Light curves — residual follow-ups: sensor position, joint residual fit, pier-side step (honest \(\sigma\), residuals vs observables, differential product, quiet ensemble and `flag_epoch` before).
 2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.

@@ -210,3 +210,61 @@ def test_sheet_and_joint_fit_table_are_written(tmp_path):
     assert row["significant"] and row["separable"]
     check_rows = table[table["role"] == "check"]
     assert not np.any(check_rows["significant"] & check_rows["separable"])
+
+
+# --- pier side ----------------------------------------------------------------
+
+def test_pier_flip_from_the_mapping():
+    from ost_photometry.core.alignment_header import pier_flipped
+
+    header = fits.Header()
+    assert np.isnan(pier_flipped(header))
+    set_alignment_matrix(header, [[1, 0, 3.0], [0, 1, -2.0], [0, 0, 1]])
+    assert pier_flipped(header) == 0.0
+    set_alignment_matrix(header, [[-1, 0, 3191.0], [0, -1, 2128.0], [0, 0, 1]])
+    assert pier_flipped(header) == 1.0
+    image = SimpleNamespace(photometry=Table({"id": [0], "x_fit": [10.0], "y_fit": [20.0]}),
+                            fwhm=3.0, get_header=lambda: header)
+    _attach_image_observables(image, 100.0)
+    assert image.photometry["pier_flip"][0] == 1.0
+    assert image.photometry["x_sensor"][0] == pytest.approx(3181.0)
+
+
+def _flip_night(step: float = 0.005, n: int = 120, seed: int = 11) -> Table:
+    """Meridian flip after half of the night; a flat-field step between the sides."""
+    tbl = _night(n=n, seed=seed, fwhm_effect=0.0)
+    rng = np.random.default_rng(seed)
+    flip = (np.arange(n) >= n // 2).astype(float)
+    drift = np.linspace(0.0, 30.0, n)  # tracking drift in px
+    tbl["pier_flip"] = flip
+    tbl["x_sensor"] = np.where(flip == 1, 3191.0 - 1000.0, 1000.0) + drift
+    tbl["y_sensor"] = np.where(flip == 1, 2128.0 - 800.0, 800.0) - 0.5 * drift
+    tbl["dmag"] = step * flip + rng.normal(0.0, 0.0015, n)
+    return tbl
+
+
+def test_joint_fit_finds_the_pier_side_step():
+    tbl = _flip_night()
+    fit = joint_fit(tbl, observable_residuals(tbl))
+    terms = {t.name: t for t in fit.terms}
+    assert "pier_flip" in terms
+    assert "x_sensor" not in terms and "y_sensor" not in terms
+    assert {"x_sensor", "y_sensor"} <= set(fit.dropped)
+    step = terms["pier_flip"]
+    assert step.step and step.separable and step.significant
+    assert 1e3 * step.coefficient == pytest.approx(5.0, abs=1.5)
+    from ost_photometry.analyze.post_processing.residual_observables import joint_fit_summary
+
+    assert "pier-side step +" in joint_fit_summary(fit)
+    # one side only: no step term, sensor position as before
+    one = _flip_night()[:60]
+    terms = {t.name for t in joint_fit(one, observable_residuals(one)).terms}
+    assert "pier_flip" not in terms and "x_sensor" in terms
+
+
+def test_sheet_with_pier_flip(tmp_path):
+    lc = _flip_night()
+    lc["mag_inst"] = -10.0
+    lc["is_ensemble"] = False
+    paths = plot_residuals_vs_observables(lc, str(tmp_path), filter_="V", ooi_ids=[(0, "star")], file_type="png")
+    assert len(paths) == 1 and paths[0].is_file()

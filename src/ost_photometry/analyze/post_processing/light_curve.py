@@ -679,6 +679,8 @@ OBSERVABLE_COLUMNS = {
     # alignment mapping in the frame header
     "x_sensor": "x_sensor",
     "y_sensor": "y_sensor",
+    # 1: frame from the other pier side than the reference (meridian flip)
+    "pier_flip": "pier_flip",
 }
 
 
@@ -764,6 +766,7 @@ def _empty_light_curves_table() -> Table:
             "y": np.array([], dtype=float),
             "x_sensor": np.array([], dtype=float),
             "y_sensor": np.array([], dtype=float),
+            "pier_flip": np.array([], dtype=float),
             "night_id": np.array([], dtype=np.int64),
             "mag": np.array([], dtype=float),
             "mag_err": np.array([], dtype=float),
@@ -1328,7 +1331,7 @@ def build_light_curves_table_from_flux(
     :func:`~ost_photometry.analyze.post_processing.differential_light_curve.relative_flux_light_curves`;
     ``source_ids`` label the columns (the ids of the photometry tables).
     ``observables`` maps ``fwhm`` / ``sky`` / ``x`` / ``y`` / ``x_sensor`` /
-    ``y_sensor`` to arrays of the
+    ``y_sensor`` / ``pier_flip`` to arrays of the
     same shape (see :func:`observables_from_photometry_tables`); missing
     ones are NaN.
     """

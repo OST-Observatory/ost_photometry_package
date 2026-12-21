@@ -171,10 +171,12 @@ def _joint_fit_panel(ax, fit: JointFit | None) -> None:
             color, note = "C3", ""
         else:
             color, note = "black", ""
-        ax.text(0.0, y, f"{term.label}\n  {1e3 * term.coefficient_std:+.1f} ± "
-                f"{1e3 * term.coefficient_std_err:.1f}, p = {term.p_value:.2g}{note}",
+        value = (f"step {1e3 * term.coefficient:+.1f} ± {1e3 * term.coefficient_err:.1f} mmag"
+                 if term.step else
+                 f"{1e3 * term.coefficient_std:+.1f} ± {1e3 * term.coefficient_std_err:.1f}")
+        ax.text(0.0, y, f"{term.label}\n  {value}, p = {term.p_value:.2g}{note}",
                 transform=ax.transAxes, va="top", fontsize=7.5, color=color)
-        y -= 0.105
+        y -= 0.095
     footer = (f"RMS {1e3 * fit.rms_before:.1f} → {1e3 * fit.rms_after:.1f} mmag\n"
               f"n = {fit.n}, χ²_red = {fit.chi2_reduced:.2f}\n"
               f"red: p < 0.01; grey: VIF > {VIF_LIMIT:g}")

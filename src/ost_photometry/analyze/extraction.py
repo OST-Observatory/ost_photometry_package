@@ -42,7 +42,7 @@ from photutils.psf import (
 
 from .. import checks, style, terminal_output
 from .. import utilities as base_utilities
-from ..core.alignment_header import sensor_positions
+from ..core.alignment_header import pier_flipped, sensor_positions
 from ..core.parallel import Executor, start_plot_process
 from ..core.pixel_masks import (
     aperture_masked_fraction,
@@ -151,7 +151,8 @@ def _attach_image_observables(image: AnalysisImage, sky_background) -> None:
     the median background per pixel (image units) before it was subtracted.
     ``x_sensor`` / ``y_sensor`` are the positions on the reduced, unaligned
     frame (header mapping of :mod:`ost_photometry.core.alignment_header`;
-    NaN without it).
+    NaN without it); ``pier_flip`` is 1 for frames from the other side of
+    the pier than the reference (rotated by ~180 deg), else 0.
     They travel as columns because workers of the parallel extraction only
     return the photometry table, not the image attributes.
     """
@@ -170,11 +171,11 @@ def _attach_image_observables(image: AnalysisImage, sky_background) -> None:
     #   Position on the sensor (the reduced, unaligned frame): reduce writes
     #   the mapping frame -> aligned grid into the header; NaN without it
     x_sensor = y_sensor = np.full(n, np.nan)
+    try:
+        header = image.get_header()
+    except (OSError, AttributeError, TypeError):
+        header = None
     if n and "x_fit" in image.photometry.colnames and "y_fit" in image.photometry.colnames:
-        try:
-            header = image.get_header()
-        except (OSError, AttributeError, TypeError):
-            header = None
         x_sensor, y_sensor = sensor_positions(
             header,
             np.asarray(getattr(image.photometry["x_fit"], "value", image.photometry["x_fit"]), dtype=float),
@@ -182,6 +183,7 @@ def _attach_image_observables(image: AnalysisImage, sky_background) -> None:
         )
     image.photometry["x_sensor"] = x_sensor
     image.photometry["y_sensor"] = y_sensor
+    image.photometry["pier_flip"] = np.full(n, pier_flipped(header))
 
 
 def _extraction_qc_dir(image: AnalysisImage, *, gallery: bool) -> str:

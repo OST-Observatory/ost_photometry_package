@@ -94,8 +94,19 @@ def sensor_positions(
     return xs, ys
 
 
+def pier_flipped(header: Mapping[str, Any] | None) -> float:
+    """1.0 when the frame is rotated by more than 90 deg against the
+    aligned grid (the other side of the pier after a meridian flip), 0.0
+    when not, NaN without a mapping."""
+    matrix = alignment_matrix(header)
+    if matrix is None:
+        return float("nan")
+    return 1.0 if matrix[0, 0] + matrix[1, 1] < 0 else 0.0
+
+
 __all__ = [
     "ALIGN_MATRIX_KEYWORDS",
+    "pier_flipped",
     "alignment_matrix",
     "clear_alignment_matrix",
     "sensor_positions",
