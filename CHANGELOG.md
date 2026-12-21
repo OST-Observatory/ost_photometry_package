@@ -13,6 +13,12 @@ section of this file.
 
 ### Added
 
+- **Archive password from the system keyring** (`ArchiveClient.login`,
+  `archive.client.password_from_keyring`): without `OST_ARCHIVE_PASSWORD`
+  the password of `OST_ARCHIVE_USER` comes from KWallet / GNOME Keyring
+  (optional package `keyring`, service `ost_archive`; store it once with
+  `keyring set ost_archive <user name>`), else the prompt asks as before.
+  No plaintext password in `.bashrc` needed.
 - **Light curves of archive objects** (`archive.light_curve`,
   scripts `auxiliary_scripts/archive_light_curve/`): all frames of an object
   from every archive run are fetched, calibrated per night, registered onto

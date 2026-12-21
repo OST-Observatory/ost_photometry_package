@@ -158,9 +158,61 @@ def test_login_uses_csrf_and_raises_rate(monkeypatch):
 def test_login_without_credentials_and_prompt_disabled(monkeypatch):
     monkeypatch.delenv(client_mod.ENV_USER, raising=False)
     monkeypatch.delenv(client_mod.ENV_PASSWORD, raising=False)
+    monkeypatch.setattr(client_mod, "password_from_keyring", lambda username: None)
     client = ArchiveClient(BASE, session=FakeSession({}))
     with pytest.raises(ArchiveError, match="No archive credentials"):
         client.login(prompt=False)
+    monkeypatch.setenv(client_mod.ENV_USER, "alice")
+    with pytest.raises(ArchiveError, match="No archive credentials"):
+        client.login(prompt=False)
+
+
+def test_login_takes_the_password_from_the_keyring(monkeypatch):
+    def csrf(method, params, body, headers):
+        return FakeResponse(200, {"authenticated": False, "csrfToken": "tok"})
+
+    def login(method, params, body, headers):
+        if (body["username"], body["password"]) != ("alice", "from-wallet"):
+            return FakeResponse(401, {"error": "Invalid credentials"})
+        return FakeResponse(200, {"user": {"username": body["username"]}})
+
+    monkeypatch.setenv(client_mod.ENV_USER, "alice")
+    monkeypatch.delenv(client_mod.ENV_PASSWORD, raising=False)
+    asked = []
+    monkeypatch.setattr(client_mod, "password_from_keyring",
+                        lambda username: asked.append(username) or "from-wallet")
+    session = FakeSession(
+        {"/data_archive/api/users/auth/csrf/": csrf, "/data_archive/api/users/auth/login/": login}
+    )
+    client = ArchiveClient(BASE, session=session)
+    client.login(prompt=False)
+    assert client.authenticated and asked == ["alice"]
+    assert "from-wallet" not in repr(vars(client))
+    # an explicit password or the environment wins over the keyring
+    asked.clear()
+    monkeypatch.setenv(client_mod.ENV_PASSWORD, "from-wallet")
+    client.login(prompt=False)
+    assert asked == []
+
+
+def test_keyring_lookup_never_raises(monkeypatch):
+    import sys
+    import types
+
+    broken = types.ModuleType("keyring")
+
+    def get_password(service, username):
+        raise RuntimeError("wallet locked")
+
+    broken.get_password = get_password
+    monkeypatch.setitem(sys.modules, "keyring", broken)
+    assert client_mod.password_from_keyring("alice") is None
+    ok = types.ModuleType("keyring")
+    ok.get_password = lambda service, username: "pw" if service == "ost_archive" else None
+    monkeypatch.setitem(sys.modules, "keyring", ok)
+    assert client_mod.password_from_keyring("alice") == "pw"
+    monkeypatch.setitem(sys.modules, "keyring", None)  # not installed
+    assert client_mod.password_from_keyring("alice") is None
 
 
 def test_paging_counts_pages_and_retry_after():

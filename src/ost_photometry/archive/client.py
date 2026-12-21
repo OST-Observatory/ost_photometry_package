@@ -27,6 +27,27 @@ DEFAULT_URL = "https://polaris.astro.physik.uni-potsdam.de/data_archive"
 ENV_USER = "OST_ARCHIVE_USER"
 ENV_PASSWORD = "OST_ARCHIVE_PASSWORD"
 
+#: Service name of the password in the system keyring (KWallet / GNOME
+#: Keyring via ``keyring``): ``keyring set ost_archive <user name>``.
+KEYRING_SERVICE = "ost_archive"
+
+
+def password_from_keyring(username: str) -> str | None:
+    """Password of ``username`` from the system keyring, ``None`` without one.
+
+    Needs the optional package ``keyring``; a missing package, a locked or
+    absent keyring backend, or no entry all give ``None`` (then the prompt
+    asks). The password is returned to the caller only, never logged.
+    """
+    try:
+        import keyring
+    except ImportError:
+        return None
+    try:
+        return keyring.get_password(KEYRING_SERVICE, username) or None
+    except Exception:  # noqa: BLE001 - any backend failure means "no entry"
+        return None
+
 #: Requests per minute the client allows itself (server: 60 anon / 600 user).
 RATE_ANONYMOUS = 50
 RATE_AUTHENTICATED = 500
@@ -265,13 +286,18 @@ class ArchiveClient:
         """Start an authenticated session.
 
         Credentials come from the arguments, then from ``OST_ARCHIVE_USER`` /
-        ``OST_ARCHIVE_PASSWORD``, then (``prompt=True``) from an interactive
-        prompt. The password is never stored or logged.
+        ``OST_ARCHIVE_PASSWORD``, then the password from the system keyring
+        (service ``ost_archive``, :func:`password_from_keyring`; store it
+        once with ``keyring set ost_archive <user name>``), then
+        (``prompt=True``) from an interactive prompt. The password is never
+        stored or logged.
         """
         username = username or os.environ.get(ENV_USER)
         password = password or os.environ.get(ENV_PASSWORD)
         if not username and prompt:
             username = input("Archive user name: ").strip()
+        if username and not password:
+            password = password_from_keyring(username)
         if not password and prompt:
             password = getpass.getpass(f"Archive password for {username}: ")
         if not username or not password:

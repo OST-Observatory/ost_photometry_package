@@ -44,7 +44,7 @@ Orientation = position angle of the image +y axis, north through east
 
 | Module | Role |
 |--------|------|
-| `archive.client` | `ArchiveClient`: session + CSRF login (`OST_ARCHIVE_USER` / `OST_ARCHIVE_PASSWORD` or prompt), runs, data files, object search, headers, checksum-verified downloads, rate limiting and `Retry-After` |
+| `archive.client` | `ArchiveClient`: session + CSRF login (`OST_ARCHIVE_USER` / `OST_ARCHIVE_PASSWORD`, else the password from the system keyring — KWallet / GNOME Keyring via `keyring`, service `ost_archive` — else prompt), runs, data files, object search, headers, checksum-verified downloads, rate limiting and `Retry-After` |
 | `archive.fetch` | `fetch_dataset(object_name= / run_name=, targets=, calib_window_days=, use_dark_finder=)`: science frames, calibration candidates of the runs and neighbouring runs, context metadata; darks for uncovered science exposures from the archive dark finder (login) |
 | `archive.cache` | content-addressed read-only cache, unique symlink names |
 | `archive.manifest`, `archive.local` | manifest schema (archive + header fields), `manifest_from_directory` for local trees |
