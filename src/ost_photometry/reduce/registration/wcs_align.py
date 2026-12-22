@@ -12,7 +12,7 @@ from astropy.wcs import WCS
 from ... import terminal_output
 from ... import utilities as base_utilities
 from ...core.pixel_masks import warn_if_mask_too_large
-from ...fits_headers import update_path, wcs_from_header
+from ...fits_headers import update_path, wcs_from_header, wcs_without_observation_time
 from ...wcs import find_wcs_for_image, wcs_maps_distinct_sky_positions
 from .accounting import ApplyResult, exception_note
 
@@ -297,6 +297,8 @@ def reproject_ccd_onto_wcs(
     if src_wcs is None:
         raise ValueError("CCD has no celestial WCS to reproject from.")
     ccd.wcs = src_wcs
+    #   The output keeps this frame's time, not that of the target WCS frame
+    target_wcs = wcs_without_observation_time(target_wcs)
 
     #   Bilinear resampling smears every masked defect into its neighbours,
     #   so fill defects with the local median first. The mask is resampled

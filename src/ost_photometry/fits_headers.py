@@ -173,6 +173,29 @@ def wcs_from_header(header: fits.Header) -> WCS:
     return WCS(header)
 
 
+_WCS_TIME_STRINGS = ("dateobs", "dateavg", "datebeg", "dateend")
+_WCS_TIME_FLOATS = ("mjdobs", "mjdavg", "mjdbeg", "mjdend", "tstart", "tstop", "xposure", "telapse")
+
+
+def wcs_without_observation_time(wcs: WCS | None) -> WCS | None:
+    """Copy of ``wcs`` without the observation time (``DATE-OBS``, ``MJD-OBS``, ...).
+
+    A WCS read from a header carries that frame's time, and
+    ``CCDData.to_hdu`` writes it back over the image header. Registration
+    puts the reference WCS on every aligned frame, so each frame got the
+    reference's ``DATE-OBS`` / ``MJD-OBS`` (all epochs of a light curve at
+    one time). Use this copy whenever one frame's WCS goes onto another.
+    """
+    if wcs is None:
+        return None
+    out = wcs.deepcopy()
+    for attr in _WCS_TIME_STRINGS:
+        setattr(out.wcs, attr, "")
+    for attr in _WCS_TIME_FLOATS:
+        setattr(out.wcs, attr, float("nan"))
+    return out
+
+
 def _finite_mjd_obs(header: fits.Header) -> float | None:
     value = header.get("MJD-OBS")
     if value is None:

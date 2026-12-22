@@ -41,6 +41,7 @@ from ...core.pixel_masks import (
     resample_uncertainty,
     warn_if_mask_too_large,
 )
+from ...fits_headers import wcs_without_observation_time
 from ..storage import cast_like, file_float_dtype
 from .accounting import ApplyResult, apply_ok, apply_skipped
 
@@ -99,7 +100,9 @@ def reference_grid(reference_path: str | Path) -> tuple[tuple[int, int], WCS | N
     try:
         candidate = WCS(header)
         if candidate.has_celestial:
-            wcs = candidate.celestial
+            #   without the reference's DATE-OBS / MJD-OBS: this WCS goes onto
+            #   every aligned frame and would overwrite their times
+            wcs = wcs_without_observation_time(candidate.celestial)
     except Exception:  # noqa: BLE001 - a broken WCS header only loses the WCS
         wcs = None
     return shape, wcs

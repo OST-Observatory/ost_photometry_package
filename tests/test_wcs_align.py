@@ -129,3 +129,26 @@ def test_reprojected_uncertainty_keeps_aperture_variance_bin2_to_bin1():
     measured = np.std(np.asarray(phot["aperture_sum"]))
     predicted = np.median(np.asarray(phot["aperture_sum_err"]))
     assert measured / predicted == pytest.approx(1.0, abs=0.15)
+
+
+def test_reprojected_frame_keeps_its_own_observation_time():
+    """The target WCS (read from the reference header) carries the reference's
+    DATE-OBS; the written frame must keep its own (light-curve epochs)."""
+    from astropy.io import fits
+
+    from ost_photometry.reduce.registration.wcs_align import reproject_ccd_onto_wcs
+
+    def header(date_obs: str, crpix: float) -> fits.Header:
+        h = _tan_wcs(crpix=(crpix, crpix)).to_header()
+        h["DATE-OBS"] = date_obs
+        return h
+
+    reference = WCS(header("2024-09-21T20:10:01.572", 26.0))
+    assert reference.wcs.dateobs  # astropy reads the time into the WCS
+    own = header("2024-09-22T23:00:00.000", 24.0)
+    ccd = CCDData(np.ones((48, 48), dtype=np.float32), unit="adu", meta=own, wcs=WCS(own))
+    out = reproject_ccd_onto_wcs(ccd, reference, (48, 48))
+    written = out.to_hdu()[0].header
+    assert written["DATE-OBS"] == "2024-09-22T23:00:00.000"
+    assert "MJD-OBS" not in written or written["MJD-OBS"] == pytest.approx(60575.958333, abs=1e-5)
+    assert reference.wcs.dateobs == "2024-09-21T20:10:01.572"  # caller's WCS untouched

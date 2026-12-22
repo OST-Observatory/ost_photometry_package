@@ -20,6 +20,7 @@ from ...core.pixel_masks import (
     resample_uncertainty,
     warn_if_mask_too_large,
 )
+from ...fits_headers import wcs_without_observation_time
 from ...terminal_output import print_to_terminal
 from .. import plots, utilities
 from ..storage import cast_like
@@ -704,7 +705,8 @@ def astro_align(
         meta=meta,
         unit=current_ccd.unit,
         uncertainty=None if image_uncertainty is None else StdDevUncertainty(image_uncertainty),
-        wcs=getattr(reference_ccd, "wcs", None),
+        #   without the reference's DATE-OBS / MJD-OBS (frame keeps its time)
+        wcs=wcs_without_observation_time(getattr(reference_ccd, "wcs", None)),
     )
     warn_if_mask_too_large(
         footprint_mask,

@@ -304,6 +304,12 @@ section of this file.
 
 ### Fixed
 
+- **Aligned frames got the reference's observation time** (since the
+  backend contract above, unreleased): the reference WCS put on every
+  aligned frame carried the reference's `DATE-OBS` / `MJD-OBS`, which
+  `CCDData.write` copied over each frame's header — all epochs of a light
+  curve at one time. The WCS now goes on without its time keywords
+  (`fits_headers.wcs_without_observation_time`).
 - **Aligning the filter stacks deleted the results** (`align_images`,
   N2 two-pass with `aa_true` / `wcs` and without `debug`): the input
   directory was removed after alignment, but the stacks are aligned inside

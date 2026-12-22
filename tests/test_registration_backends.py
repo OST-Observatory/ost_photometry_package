@@ -48,11 +48,16 @@ def _wcs() -> WCS:
     return w
 
 
-def _write(path: Path, data: np.ndarray, *, filter_: str = "V", wcs: WCS | None = None) -> str:
+def _date_obs(k: int) -> str:
+    return f"2024-09-21T20:{k:02d}:00.000"
+
+
+def _write(path: Path, data: np.ndarray, *, filter_: str = "V", wcs: WCS | None = None,
+           date_obs: str = "2024-09-21T20:00:00.000") -> str:
     mask = np.zeros(data.shape, dtype=bool)
     mask[40, 60] = True  # one bad pixel
     ccd = CCDData(data, unit="adu", mask=mask, uncertainty=StdDevUncertainty(np.full(data.shape, 3.0)),
-                  meta={"filter": filter_, "imagetyp": "Light Frame"}, wcs=wcs)
+                  meta={"filter": filter_, "imagetyp": "Light Frame", "date-obs": date_obs}, wcs=wcs)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         ccd.write(path, overwrite=True)
@@ -66,7 +71,8 @@ def _frames(tmp_path: Path, moves=MOVES, *, wcs_on_reference: bool = True) -> li
     src = tmp_path / "in"
     src.mkdir()
     return [
-        _write(src / f"f{k}.fit", _field(*m, noise_seed=k), wcs=_wcs() if (k == 0 and wcs_on_reference) else None)
+        _write(src / f"f{k}.fit", _field(*m, noise_seed=k), wcs=_wcs() if (k == 0 and wcs_on_reference) else None,
+               date_obs=_date_obs(k))
         for k, m in enumerate(moves)
     ]
 
@@ -114,6 +120,12 @@ def test_every_method_puts_frames_on_the_reference_grid(tmp_path, method):
         assert frame.wcs is not None
         np.testing.assert_allclose(frame.wcs.wcs.crpix, [NX / 2, NY / 2])
     assert fits.getheader(out / "f1.fit")["ALIGNMTH"] == method
+    # every frame keeps its own time, not the one of the reference WCS
+    for k in range(3):
+        header = fits.getheader(out / f"f{k}.fit")
+        assert header["DATE-OBS"] == _date_obs(k)
+        assert "MJD-OBS" not in header or header["MJD-OBS"] == pytest.approx(
+            60574.0 + (20 * 60 + k) / 1440.0, abs=1e-7)
     entry = yaml.safe_load((out_tr / "f1.yaml").read_text())
     assert entry["method"] == method and entry["source"] == "f1.fit" and entry["reference"] == "f0.fit"
     # translation of frame 1 onto the reference: (+6, -4) px in (x, y)
