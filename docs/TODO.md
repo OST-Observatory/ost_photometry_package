@@ -606,7 +606,62 @@ centre (order 3, linear below 25 stars), OOI out, variables clipped;
 Why only 11–12 of 57 GaiaXP calibrators per frame: detection, not the
 catalog — at `multiplier_background_rms = 10` (20 s) only 50 stars are
 found on all frames of both filters, and `magnitude_range = (12, 15)` cuts
-the brightest well-measured ones (V 11–12). C7 has the same defaults.
+the brightest well-measured ones (V 11–12). C7 had the same values.
+
+Done: detection threshold 5σ everywhere (package default; C7
+`2_obtain_flux.py` incl. ePSF, `archive_light_curve`, `mk_calib_photometry`).
+HAT-P-20 with 5σ and `magnitude_range = (10.5, 15)`: 94 tracked stars,
+33 calibrators per frame (26–34) instead of 11, catalog step rms 13.5 mmag.
+Noise detections drop out because a star has to be found on (nearly) every
+frame.
+
+### Archive field test HD 229588 — findings (2026-12-22)
+
+Archive run of the field "HD 229588" (Sep 2024, QHY600 4x4, Clear 30 s,
+2 nights, 404 frames, 311 stars on all frames). The pointing target is
+Gaia DR3 4504497623459700992 = **MGAB-V1289** (VSX: EA/HW, HW Vir type,
+P = 0.106832 d, 16.6–19.2 mag g); the archive files the frames under
+HD 229588. Fixed already: aligned frames got the reference's `DATE-OBS`
+(see CHANGELOG). Open:
+
+- **Forced photometry for the OOI (P1).** In eclipse the target drops
+  below the 5σ detection limit; with `protect_ooi` and the complete
+  intersection, the correlation then removes the whole frame: 22 of the
+  45 rejected frames are one primary eclipse (phase −0.01…+0.06), so the
+  deepest part of the light curve is missing. Measure the OOI (and
+  optionally every tracked star) at its known position on frames without
+  a detection (aperture at the track position, flux may be ~0 with a
+  large error), instead of rejecting the frame. Same issue for faint
+  novae / transients and for deep minima of Miras.
+- **Period "usable" too optimistic (P2).** LS gave P = 0.1337 d with
+  FAP 4·10⁻⁵⁸, "usable"; the VSX period folds better (binned χ²/ν 1.05
+  vs 1.26), and five alias peaks have nearly the same power
+  (0.47–0.51). Two nights cover only 2.7 + 1.5 h (~1.6 cycles), but the
+  two-cycle rule uses the baseline (1.1 d). Use the observed time (or
+  phase coverage) for the cycle count, report the power ratio of the
+  best to the next alias peak, and say "ambiguous" when it is close to 1.
+  Field stars show the red-noise side: SR / Mira variables (P 40–525 d)
+  get "usable" periods of 0.2–1.1 d at FAP 10⁻³⁶…10⁻¹⁰²; a common
+  1.106 d (≈ baseline) appears in two stars.
+- **Short darks as bias (P2).** The archive has no bias frames for these
+  setups; 0.51 s darkflats (median 544 ADU vs 552 ADU for 50 s darks) had
+  to be declared bias in `overrides.frame_types`. The plan could use the
+  shortest darks (≲ 1 s, cooled) as bias when no bias exists, with a note.
+- **Clear-only series (P3).** `archive_light_curve/4_light_curve.py` drops
+  Clear unless named in `filters`; with no other broadband filter it
+  stops with "No filter with at least 10 usable frames". Take Clear
+  (relative flux) when it is the only filter, with a warning.
+- **Unresolved object name (P2).** With Simbad / VizieR down and NED
+  failing, `Observation` builds `ObjectOfInterest(None, …)` and crashes
+  with "Cannot create a SkyCoord without data". Stop with a clear message
+  (set `ra_object` / `dec_object`), or fall back to `OBJCTRA` /
+  `OBJCTDEC` of the frames with a warning.
+- **Archive target vs pointing (P3).** The `OBJECT` header names the real
+  target; step 2 could print it when it differs from the archive object.
+- **`series_summary.ecsv`** of step 4 has `night = -1`, `jd = nan` for all
+  frames ("404 frames in 0 night(s)").
+- The August 2024 part (2x2, Clear/V/R, 172 frames) has neither darks nor
+  bias in the archive and stays unreduced.
 
 ### APER vs PSF as two curves (P3)
 
@@ -839,6 +894,67 @@ per library on the current parser. Does not change the fit.
 
 ---
 
+## Diagnostic plots — consolidate and explain (P2)
+
+The `diagnostics/` folders have grown with every feature and are now hard to
+read, above all for light-curve runs. Students do not find the plot that
+answers their question, and many plots do not say what they show or what a
+good result looks like.
+
+Inventory of one light-curve run (HAT-P-20, 172 epochs, B and V, archive
+`4_light_curve.py`):
+
+- `diagnostics/calibration`: **598 files** (18 MB). 344 of them are the
+  `linear_fit` transformation panels `calibration_<epoch>_<filter>`, one per
+  epoch and filter — **not** covered by `calibration_max_epoch_plots`. On
+  top, ten per-epoch kinds × 25 epochs: zero-point residual vs colour,
+  residual distribution, mag–error (B, V), instrumental vs catalog (B, V),
+  cross-match separations, cross-match geometry, cross-match diagnostics,
+  colour–colour of calibration stars.
+- `diagnostics/correlation`: 64 files — star maps, `track_qc`, 25 inter-filter
+  pair PDFs plus geometry figures.
+- `diagnostics/extraction`: 8; `diagnostics/lightcurves`: 14 (shape models,
+  residuals vs observables + ECSV, ensemble QC, check-star QC incl. B−V,
+  calibrator variability, …); `results/lightcurves`: 11.
+
+**Direction:**
+
+1. **Inventory table** (in DIAGNOSTICS.md): every plot with producer,
+   default on/off, target reader (student / supervisor / developer) and the
+   one question it answers. Plots without a clear question go to the
+   developer tier or are removed.
+2. **Time series instead of 25 single epochs.** For runs with many epochs,
+   the default is one overview per kind (e.g. zero point, colour term,
+   number of calibrators, residual rms, match separation vs time/airmass)
+   plus a few example epochs (first, median, worst) — or one multipage PDF
+   per kind instead of one file per epoch. Apply the epoch cap to the
+   transformation panels as well.
+3. **Merge**: cross-match separations + geometry + diagnostics into one
+   sheet; residual distribution + residual vs colour + instrumental vs
+   catalog into one calibration sheet per epoch/filter; ensemble QC +
+   calibrator variability + check-star QC into one "comparison stars" sheet;
+   light-curve result sheets (JD, phase, diff, period, colour, shape) into a
+   per-object summary with the details as optional extras.
+4. **Duplicates**: star maps in extraction and correlation; mag–error after
+   extraction and after calibration (keep the per-run overview, drop the
+   per-epoch copies by default).
+5. **Tiers**: e.g. `diagnostic_plots_level = "basic" | "full" | "debug"`
+   instead of only per-plot flags. `basic` (course default) keeps the plots a
+   student needs to judge the result; per-epoch and developer plots move to
+   `full` / `debug`. Per-plot flags still override.
+6. **Explain in the figure**: a short caption or text box on each sheet —
+   what is shown, what a good result looks like, typical problems and what
+   to do (e.g. "points should scatter around 0 without a slope; a slope
+   means a colour term is missing"). Consistent axis labels with units, a
+   legend for every marker type. Optionally an `index.md` / `index.html` per
+   output folder listing the plots with one line each.
+7. Keep closed axes (all four spines) and the existing file names where
+   scripts or course material refer to them; document renames in the
+   CHANGELOG.
+
+Do this in one pass over all steps, not plot by plot, so the naming and
+the tiers stay consistent.
+
 ## Remaining analyze bridge
 
 ### Drop legacy wide magnitude tables / column `i` — write path done
@@ -952,23 +1068,24 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Light curves — calibrator count per frame (detection threshold, catalog magnitude range); period search, colour vs phase, shape benchmark, pier-flip flat correction done.
+6. **P2:** Diagnostic plots — inventory, per-epoch plots as overview + examples, merge duplicates, tiers, explanations for students (see *Diagnostic plots*). Light curves: calibrator count (5σ), period search, colour vs phase, shape benchmark, pier-flip flat correction done.
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
-9. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
-10. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
-11. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only after the pragmatic path, and only if course filenames are agreed).
-12. **P3:** Star-wise k″ fit (optional alternative to mk_calib campaign).
-13. **P3:** OST filter throughput → synphot Vega↔AB offsets.
-14. **P3:** Drop remaining **read** support for legacy wide tables / column `i` (adapter dual-read), when old `.dat` files no longer matter; drop related legacy meta helpers.
-15. **P3:** Remove `differential_photometry` deprecation shim once imports use `analyze.calibration`; remove deprecated `estimate_fwhm`.
-16. **P3:** Mag vs. uncertainty optional ylim / source-Poisson term, only if the log-scale QC is still hard to read.
-17. **P3:** CMD colour window for the isochrone fit (`color_fit_range`), when a mag-only cut is not enough.
-18. **P3:** Hess / density underlay on crowded CMDs (default off).
-19. **P3:** Parse isochrone headers — only if not already done by the loader overhaul.
-20. **P3:** Discrete age×\(Z\) map / MCMC, after the new loader exists.
-21. **P3:** Interactive supervisor CMD (optional GUI; batch/PDF stay static).
-22. **P3:** Aperture correction from growth curve (optional APER; one correction per image, not per star).
-23. **P2:** Reduce user guide (`reduce_main` option catalogue).
-24. **P3:** Archive pipeline — write mount sessions back to the archive.
-25. **On utilities changes:** extract only the affected area of `reduce/utilities.py`.
+9. **P1/P2:** Light curves — forced photometry for the OOI on frames without a detection, period ambiguity / coverage-based "usable" (HD 229588 findings).
+10. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
+11. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
+12. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only after the pragmatic path, and only if course filenames are agreed).
+13. **P3:** Star-wise k″ fit (optional alternative to mk_calib campaign).
+14. **P3:** OST filter throughput → synphot Vega↔AB offsets.
+15. **P3:** Drop remaining **read** support for legacy wide tables / column `i` (adapter dual-read), when old `.dat` files no longer matter; drop related legacy meta helpers.
+16. **P3:** Remove `differential_photometry` deprecation shim once imports use `analyze.calibration`; remove deprecated `estimate_fwhm`.
+17. **P3:** Mag vs. uncertainty optional ylim / source-Poisson term, only if the log-scale QC is still hard to read.
+18. **P3:** CMD colour window for the isochrone fit (`color_fit_range`), when a mag-only cut is not enough.
+19. **P3:** Hess / density underlay on crowded CMDs (default off).
+20. **P3:** Parse isochrone headers — only if not already done by the loader overhaul.
+21. **P3:** Discrete age×\(Z\) map / MCMC, after the new loader exists.
+22. **P3:** Interactive supervisor CMD (optional GUI; batch/PDF stay static).
+23. **P3:** Aperture correction from growth curve (optional APER; one correction per image, not per star).
+24. **P2:** Reduce user guide (`reduce_main` option catalogue).
+25. **P3:** Archive pipeline — write mount sessions back to the archive.
+26. **On utilities changes:** extract only the affected area of `reduce/utilities.py`.
