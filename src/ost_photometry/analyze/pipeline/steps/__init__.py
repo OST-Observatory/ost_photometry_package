@@ -9,6 +9,7 @@ from .extraction import ExtractionStep
 from .hips_reference_subtract import HipsReferenceSubtractStep
 from .light_curve import LightCurveStep
 from .magnitude_convert import PostProcessMagnitudeConvertStep
+from .pier_flip_flat import PierFlipFlatStep
 from .post_process_cluster import (
     PostProcessClusterGaiaStep,
     PostProcessProperMotionStep,
@@ -33,5 +34,6 @@ __all__ = [
     "DeriveLimitingMagnitudeStep",
     "HipsReferenceSubtractStep",
     "LightCurveStep",
+    "PierFlipFlatStep",
     "WcsStep",
 ]

@@ -343,6 +343,29 @@ drop in n on later visits is the old intra-correlation intersection (star must
 be on every frame). Sparse tracks (`require_complete_intersection=False`)
 should keep n roughly stable if the catalog is still in the field.
 
+## Pier-flip flat correction
+
+`diagnostics/calibration/pier_flip_flat_<filter>_<night>` (with
+`pier_flip_flat_correction`, nights with frames on both sides of the pier).
+**Left:** the fitted odd flat error ε (mmag, red = stars measured fainter)
+over the sensor area the stars cover, the rotation centre (+) and one arrow
+per star from its position before the flip to the one after, coloured by
+its measured step. **Right:** measured step per star (mean on side 1 minus
+side 0, common mode of each frame removed) against the step predicted by ε,
+with the 1 : 1 line; grey open symbols were left out of the fit (variable
+stars, outliers). Steps are relative to the common mode, so ε is fixed only
+up to a constant (that goes into the zero point). The title gives the
+linear terms (mmag per 1000 px), the subtitle the rms of the star-wise
+steps before and after.
+
+How to read it: points along the 1 : 1 line and a clear drop of the rms —
+the flat error explains the steps; scatter left around the line — flat
+structure on scales smaller than the polynomial (rings, dust) or too few
+frames per side. An object of interest near the rotation centre hardly
+moves and barely changes; stars near the edge move most. Even parts of the
+flat error (vignetting, a radial pattern) map onto themselves under the
+rotation and can neither cause steps nor be measured here.
+
 ## Cluster membership (Gaia)
 
 Supervisor post-processing (`identify_cluster_gaia_data`) selects members in

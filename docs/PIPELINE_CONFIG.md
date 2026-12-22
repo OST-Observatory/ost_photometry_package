@@ -344,6 +344,32 @@ the flags are written to `tables/calibration_epochs.ecsv`. See
 
 
 
+### `pier_flip_flat_correction`
+
+Off by default. After a meridian flip the field lies rotated by 180° on the
+sensor, so every star sits on another spot and an error of the flat field
+becomes a step in its light curve. Only the part of the flat error that is
+odd under the rotation causes steps, and only that part is measured: per
+night and filter with frames on both sides of the pier, the step
+(`PierFlipFlatStep`, after correlation, before calibration) fits
+`m = a_star + c_frame + ε(x, y)` to the instrumental magnitudes of all
+stars with sensor positions (alignment mapping in the header) on both
+sides: a constant per star, a common offset per frame (transparency and the
+common part of the flip) and ε an odd polynomial about the rotation centre
+(`pier_flip_flat_order`: 1 linear, 3 up to cubic; linear below 25 stars).
+Objects of interest stay out of the fit, variable stars and outliers are
+clipped. `mags_fit` / `flux_fit` / `flux_err` of every frame of the night
+are then corrected (column `flat_flip_correction`, mag subtracted), so the
+catalog zero point, the differential product and the check stars all use
+the corrected photometry. Output: `tables/pier_flip_flat.ecsv`,
+`diagnostics/calibration/pier_flip_flat_<filter>_<night>`. Nights without
+a flip or with fewer than 8 suitable stars stay unchanged.
+
+| Option | Default | Role |
+|--------|---------|------|
+| `pier_flip_flat_correction` | False | Enable the correction |
+| `pier_flip_flat_order` | 3 | 1: linear (a gradient), 3: up to cubic odd terms |
+
 ### `diagnostic_plots`
 
 

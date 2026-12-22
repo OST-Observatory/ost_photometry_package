@@ -13,6 +13,18 @@ section of this file.
 
 ### Added
 
+- **Pier-flip flat correction** (`pier_flip_flat_correction`, default
+  off; `PierFlipFlatStep`, `analyze.pier_flip_flat`): after a meridian flip
+  each star lies on another spot of the sensor, so the flat-field error
+  becomes a step in its light curve. Per night and filter with frames on
+  both sides of the pier, the odd part of the flat error (linear or up to
+  cubic about the rotation centre) is fitted from all stars together with a
+  constant per star and an offset per frame, and the instrumental
+  photometry of the night is corrected before calibration
+  (`flat_flip_correction`). `tables/pier_flip_flat.ecsv`,
+  `diagnostics/calibration/pier_flip_flat_<filter>_<night>`. HAT-P-20:
+  star-wise flip steps 24.5 → 7.1 mmag (V); the step in the
+  catalog-transformed light curve +11.7 → +1.2 mmag.
 - **Shape benchmark** (`plot_light_curve_shape_models`, default on;
   `analyze.post_processing.shape_models`): constant, and with a given or
   measured period a sinusoid and a trapezoid minimum, fitted to the

@@ -579,7 +579,7 @@ constant ΔBIC +996, sinusoid +414. An ensemble star (id 12) also "prefers"
 a trapezoid: its pier-flip step — the benchmark cannot tell systematics
 from the star.
 
-### Pier-flip flat correction (P2)
+### Pier-flip flat correction — done
 
 HAT-P-20 C7 (archive frames, December 2026), window ±32 min around the
 meridian flip: all stars +16 mmag (V) / +28 mmag (B) fainter (common, FWHM
@@ -594,12 +594,19 @@ sits near it (1514, 1031 → 1671, 1096): own step ~1.4 mmag predicted,
 frame (of 57 GaiaXP candidates): it moves by ~7 mmag → the jump in the
 catalog-transformed curve.
 
-**Direction:** optional step after correlation, before calibration: per
-filter, fit the odd part (linear, cubic in x/y) of the flat error from the
-steps of all stars measured on both sides, correct `mag_inst` of one side.
-Only the odd part causes steps (even terms — vignetting — map onto
-themselves). Also check why only 11–12 of 57 calibrators are used per frame
-(ZP error ~ 29 mmag / √N).
+Done: `pier_flip_flat_correction` (`PierFlipFlatStep` after correlation,
+`analyze/pier_flip_flat.py`): per night and filter
+`m = a_star + c_frame + ε(x, y)`, ε odd polynomial about the rotation
+centre (order 3, linear below 25 stars), OOI out, variables clipped;
+`mags_fit` / `flux_fit` / `flux_err` of the night corrected
+(`flat_flip_correction`). HAT-P-20: star-wise steps 24.5 → 7.1 mmag (V),
+19.1 → 8.7 (B); catalog-transformed OOI step +11.7 → +1.2 mmag (V),
++15.3 → +6.8 (B); catalog steps of all stars 28 → 13 mmag rms (V).
+
+Why only 11–12 of 57 GaiaXP calibrators per frame: detection, not the
+catalog — at `multiplier_background_rms = 10` (20 s) only 50 stars are
+found on all frames of both filters, and `magnitude_range = (12, 15)` cuts
+the brightest well-measured ones (V 11–12). C7 has the same defaults.
 
 ### APER vs PSF as two curves (P3)
 
@@ -945,7 +952,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
 4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
 5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Light curves — pier-flip flat correction (odd flat error from the stars across the flip) and the calibrator count per frame (period search, colour vs phase, shape benchmark done).
+6. **P2:** Light curves — calibrator count per frame (detection threshold, catalog magnitude range); period search, colour vs phase, shape benchmark, pier-flip flat correction done.
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
 9. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.

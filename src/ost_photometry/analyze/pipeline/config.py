@@ -354,6 +354,11 @@ class CorrelationConfig:
 
 @dataclass
 class CalibrationConfig:
+    #: Flat-field correction from the stars across a meridian flip (per
+    #: night and filter; ``analyze.pier_flip_flat``), before calibration.
+    pier_flip_flat_correction: bool = False
+    #: 1: linear, 3: up to cubic odd terms (linear below 25 stars).
+    pier_flip_flat_order: int = 3
     calibration_strategy: CalibrationStrategy = "median_zp"
     calibration_grouping: CalibrationGrouping = "per_image"
     extinction_mode: ExtinctionMode = "none"
