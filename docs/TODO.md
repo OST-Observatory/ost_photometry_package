@@ -88,15 +88,19 @@ Steps are already modular via config. What is missing is **persist and continue 
 
 ## Reduce
 
-### Memory of registration with mixed binning (P2)
+### Memory of registration with mixed binning — done
 
-Registering bin-2 frames onto a bin-1 reference grid (QHY600M, 9576×6388)
-needs 8–11 GB per worker: data, σ and mask at 61 Mpx in float64 plus the
-reprojection. With the default of all cores the T CrB test (two nights,
-bin 1 + bin 2) ran a 62 GB laptop out of memory; one worker works
-(~11 GB). Options: choose the worker count from the free memory and the
-frame size, reproject in float32, or prefer the coarsest binning as the
-common grid when frames are mixed.
+Registering bin-2 frames onto a bin-1 QHY600 grid (61 Mpx) needed 8–11 GB
+per worker and ran a 62 GB laptop out of memory with all cores. Measured
+per pixel of the reference grid: 160 B (`aa_true`) and 225 B (`wcs`) at
+the same binning; the coordinate arrays of `reproject_interp` (whole
+output at once) and of skimage's nearest-neighbour warp of the mask (no
+fast path for order 0) dominated. Now ~100 B (~55 B for bin 2 onto
+bin 1): reprojection in row strips, mask warp with
+`scipy.ndimage.affine_transform`, reference read from its header; the
+worker count follows the free memory (`align.alignment_workers`). Not
+done: float32 reprojection, choosing the coarsest binning as the common
+grid (changes the results; only if the memory is still a problem).
 
 ### Camera catalog — missing manufacturer curves (P2)
 

@@ -266,6 +266,17 @@ section of this file.
 
 ### Changed
 
+- **Registration memory**: one alignment worker needed 160–225 B per
+  pixel of the reference grid (10–14 GB on a 61 Mpx QHY600 bin-1 grid;
+  bin-2 frames onto a bin-1 reference ran a 62 GB laptop out of memory).
+  Now ~100 B (~55 B for bin 2 onto bin 1): `wcs` reprojects in row
+  strips (`wcs_align.reproject_in_strips`, same pixels) and reads only the
+  reference header; `aa_true` warps the bad-pixel mask with
+  `scipy.ndimage.affine_transform` (`shifts.warp_nearest`; skimage has no
+  fast path for nearest neighbour and built full coordinate arrays). The
+  worker count follows the free memory and the reference grid
+  (`align.alignment_workers`), with a note when it is lowered.
+
 - **Registration: one backend contract for every method**
   (`reduce.registration.backends`): each `shift_method` is an
   `AlignmentBackend` (`prepare`: shifts or plate solutions, frames that

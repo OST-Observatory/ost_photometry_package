@@ -241,3 +241,21 @@ def test_workers_for_memory_caps_by_available_memory(monkeypatch):
     assert parallel.workers_for_memory(4, 100e9) == 1
     monkeypatch.setattr(parallel, "available_memory_bytes", lambda: None)
     assert parallel.workers_for_memory(3, 1e12) == 3
+
+
+def test_alignment_workers_follow_the_reference_grid(monkeypatch, tmp_path):
+    """A 9576 x 6388 grid (QHY600 bin 1) needs ~7.6 GB per worker: with
+    30 GB free, 0.6 * 30 / 7.6 -> 2 workers; a bin-2 grid allows 8."""
+    from astropy.io import fits
+
+    from ost_photometry.core import parallel
+    from ost_photometry.reduce.registration import align
+
+    monkeypatch.setattr(parallel, "available_memory_bytes", lambda: 30e9)
+    for name, (nx, ny) in {"bin1": (9576, 6388), "bin2": (4788, 3194)}.items():
+        header = fits.Header({"SIMPLE": True, "BITPIX": -32, "NAXIS": 2, "NAXIS1": nx, "NAXIS2": ny})
+        header.tofile(tmp_path / f"{name}.fits")
+    #   header only: the files hold no data, only NAXIS1 / NAXIS2
+    assert align.alignment_workers(8, tmp_path / "bin1.fits") == 2
+    assert align.alignment_workers(8, tmp_path / "bin2.fits") == 8
+    assert align.alignment_workers(8, tmp_path / "missing.fits") == 8

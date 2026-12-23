@@ -35,6 +35,15 @@ def celestial_wcs_from_ccd(ccd: CCDData) -> WCS | None:
     return wcs_obj
 
 
+def celestial_wcs_from_header(header: fits.Header) -> WCS | None:
+    """Celestial WCS of a FITS header, or ``None`` (as :func:`celestial_wcs_from_ccd`)."""
+    try:
+        wcs_obj = wcs_from_header(header.copy())
+        return wcs_obj if wcs_obj.is_celestial else None
+    except Exception:  # noqa: BLE001 - a broken WCS header only loses the WCS
+        return None
+
+
 def pixel_offset_on_reference(
     src_wcs: WCS,
     src_shape: tuple[int, ...],
@@ -282,14 +291,48 @@ def transfer_wcs_from_solved_frames(
     return rescued, failed
 
 
+#: Output pixels per ``reproject_interp`` call. reproject builds its
+#: coordinate arrays for the whole output at once (~150 B per pixel, 9 GB
+#: for a 61 Mpx QHY600 grid); strips bound that to ~0.15 GB.
+REPROJECT_STRIP_PIXELS = 1_000_000
+
+
+def reproject_in_strips(
+    values: np.ndarray,
+    src_wcs: WCS,
+    target_wcs: WCS,
+    target_shape: tuple[int, int],
+    order: str = "bilinear",
+) -> np.ndarray:
+    """``reproject_interp`` of ``values`` onto ``target_wcs`` in row strips
+    of the output (same values, bounded memory). NaN outside the source."""
+    from reproject import reproject_interp
+
+    ny, nx = (int(n) for n in target_shape)
+    rows = max(1, REPROJECT_STRIP_PIXELS // max(nx, 1))
+    out = np.empty((ny, nx), dtype=float)
+    for y0 in range(0, ny, rows):
+        y1 = min(ny, y0 + rows)
+        part, _ = reproject_interp(
+            (values, src_wcs), target_wcs[y0:y1, :], shape_out=(y1 - y0, nx), order=order,
+        )
+        out[y0:y1] = part
+    return out
+
+
 def reproject_ccd_onto_wcs(
     ccd: CCDData,
     target_wcs: WCS,
     target_shape: tuple[int, int],
 ) -> CCDData:
-    """Reproject ``ccd`` onto ``target_wcs`` / ``target_shape`` (bilinear)."""
-    from ccdproc import wcs_project
-    from reproject import reproject_interp
+    """Reproject ``ccd`` onto ``target_wcs`` / ``target_shape`` (bilinear).
+
+    Data, mask and σ are reprojected in strips
+    (:func:`reproject_in_strips`); the data as ``ccdproc.wcs_project``
+    does (bilinear, scaled by the pixel-area ratio, WCS keywords dropped
+    from the header).
+    """
+    from astropy.wcs.utils import proj_plane_pixel_area
 
     from ...core.pixel_masks import fill_masked_pixels, resample_mask, resample_uncertainty
 
@@ -310,27 +353,24 @@ def reproject_ccd_onto_wcs(
         ccd.data = fill_masked_pixels(ccd.data, source_mask)
         ccd.mask = None
 
-    projected = wcs_project(
-        ccd,
-        target_wcs,
-        target_shape=target_shape,
-        order="bilinear",
-    )
+    target_shape = tuple(int(n) for n in target_shape)
+    raw = reproject_in_strips(np.asarray(ccd.data), src_wcs, target_wcs, target_shape)
+    raw *= float(proj_plane_pixel_area(target_wcs) / proj_plane_pixel_area(src_wcs))
+    try:
+        from astropy.nddata.ccddata import _generate_wcs_and_update_header
+
+        header, _ = _generate_wcs_and_update_header(ccd.header)
+    except ImportError:  # private astropy helper (also used by ccdproc)
+        header = ccd.meta.copy()
+    projected = CCDData(raw, wcs=target_wcs, header=header, unit=ccd.unit)
+    del raw
 
     def _nearest(values: np.ndarray) -> np.ndarray:
-        out, _ = reproject_interp(
-            (values, src_wcs),
-            target_wcs,
-            shape_out=target_shape,
-            order="nearest-neighbor",
-        )
-        return out
+        return reproject_in_strips(values, src_wcs, target_wcs, target_shape, "nearest-neighbor")
 
     footprint = ~np.isfinite(np.asarray(projected.data, dtype=float))
     warped_mask = resample_mask(source_mask, _nearest)
     projected.mask = footprint if warped_mask is None else (footprint | warped_mask)
-
-    from astropy.wcs.utils import proj_plane_pixel_area
 
     #   wcs_project scales the data by the pixel-area ratio k (flux per pixel);
     #   σ follows as √k·σ, and the per-pixel noise keywords with it. Within
@@ -343,13 +383,7 @@ def reproject_ccd_onto_wcs(
     if ccd.uncertainty is not None:
 
         def _bilinear(values: np.ndarray) -> np.ndarray:
-            out, _ = reproject_interp(
-                (values, src_wcs),
-                target_wcs,
-                shape_out=target_shape,
-                order="bilinear",
-            )
-            return out
+            return reproject_in_strips(values, src_wcs, target_wcs, target_shape)
 
         projected.uncertainty = StdDevUncertainty(
             resample_uncertainty(
@@ -418,9 +452,12 @@ def reproject_onto_reference(
         raise AlignmentFailed("reference has no celestial WCS")
 
     current_ccd = CCDData.read(current_path)
-    reference_ccd = CCDData.read(reference_path)
+    #   the reference grid from its header: its data, σ and mask are not
+    #   needed (17 B per pixel and worker)
+    reference_header = fits.getheader(reference_path)
+    reference_shape = (int(reference_header["NAXIS2"]), int(reference_header["NAXIS1"]))
     src_wcs = celestial_wcs_from_ccd(current_ccd)
-    dst_wcs = celestial_wcs_from_ccd(reference_ccd)
+    dst_wcs = celestial_wcs_from_header(reference_header)
     if src_wcs is None or dst_wcs is None:
         raise AlignmentFailed("missing celestial WCS after solve")
 
@@ -430,7 +467,7 @@ def reproject_onto_reference(
         output_image = reproject_ccd_onto_wcs(
             current_ccd,
             dst_wcs,
-            tuple(int(n) for n in reference_ccd.data.shape),
+            reference_shape,
         )
     except (ValueError, TypeError, ImportError) as exc:
         raise AlignmentFailed(exception_note(exc)) from exc

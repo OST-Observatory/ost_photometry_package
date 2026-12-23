@@ -217,3 +217,27 @@ def test_shift_outlier_window_longer_than_the_series():
     shifts[:, 2] += 40.0
     assert detect_outlier(shifts, filter_window=25, threshold=10).ravel().tolist() == [2]
     assert detect_outlier(np.zeros((2, 0))).shape == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "scale, rotation, shift",
+    [(1.0, 0.0, (3.3, -2.7)), (0.5, 0.02, (10.2, 4.6)), (2.0, -0.01, (-7.4, 1.1))],
+)
+def test_warp_nearest_matches_skimage_order_0(scale, rotation, shift):
+    """Same pixels as ``skimage.transform.warp(order=0)`` (which needs
+    ~100 B per output pixel), apart from rounding ties."""
+    from skimage.transform import SimilarityTransform, warp
+
+    from ost_photometry.reduce.registration.shifts import warp_nearest
+
+    rng = np.random.default_rng(5)
+    mask = (rng.random((90, 120)) < 0.03).astype(float)
+    transform = SimilarityTransform(scale=scale, rotation=rotation, translation=shift)
+    shape = (int(90 * scale) + 7, int(120 * scale) + 5)
+    expected = warp(mask, inverse_map=transform.inverse, output_shape=shape, order=0,
+                    mode="constant", cval=0.0, preserve_range=True)
+    got = warp_nearest(mask, transform.inverse.params, shape)
+    assert got.shape == expected.shape
+    assert np.mean(got != expected) < 2e-3
+    #   every masked source pixel that lands inside still masks something
+    assert got.sum() == pytest.approx(expected.sum(), rel=0.02)

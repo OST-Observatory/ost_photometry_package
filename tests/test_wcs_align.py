@@ -152,3 +152,37 @@ def test_reprojected_frame_keeps_its_own_observation_time():
     assert written["DATE-OBS"] == "2024-09-22T23:00:00.000"
     assert "MJD-OBS" not in written or written["MJD-OBS"] == pytest.approx(60575.958333, abs=1e-5)
     assert reference.wcs.dateobs == "2024-09-21T20:10:01.572"  # caller's WCS untouched
+
+
+def test_reproject_in_strips_equals_one_call(monkeypatch):
+    """Row strips of the output (bounded memory) give the same pixels as
+    one ``reproject_interp`` call, also with SIP distortion."""
+    from astropy.wcs import Sip
+    from reproject import reproject_interp
+
+    from ost_photometry.reduce.registration import wcs_align
+
+    def tan(crval, cdelt, shape, sip=False):
+        w = WCS(naxis=2)
+        w.wcs.ctype = ["RA---TAN-SIP", "DEC--TAN-SIP"] if sip else ["RA---TAN", "DEC--TAN"]
+        w.wcs.crval = crval
+        w.wcs.crpix = [shape[1] / 2, shape[0] / 2]
+        w.wcs.cdelt = [-cdelt, cdelt]
+        if sip:
+            a = np.zeros((3, 3))
+            b = np.zeros((3, 3))
+            a[2, 0], b[0, 2] = 2e-5, -1.5e-5
+            w.sip = Sip(a, b, None, None, w.wcs.crpix)
+        return w
+
+    rng = np.random.default_rng(2)
+    src_shape, dst_shape = (60, 80), (97, 131)
+    values = rng.normal(100.0, 10.0, src_shape)
+    src = tan([150.0, 20.0], 2e-4, src_shape, sip=True)
+    dst = tan([150.001, 20.0005], 1.1e-4, dst_shape, sip=True)
+    whole, _ = reproject_interp((values, src), dst, shape_out=dst_shape, order="bilinear")
+    monkeypatch.setattr(wcs_align, "REPROJECT_STRIP_PIXELS", 131 * 17)  # 6 strips, last short
+    strips = wcs_align.reproject_in_strips(values, src, dst, dst_shape)
+    assert np.isfinite(whole).sum() > 1000
+    np.testing.assert_array_equal(np.isnan(strips), np.isnan(whole))
+    np.testing.assert_allclose(strips[np.isfinite(whole)], whole[np.isfinite(whole)], rtol=0, atol=1e-9)

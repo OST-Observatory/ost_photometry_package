@@ -11,16 +11,34 @@ import numpy as np
 from astropy.nddata import CCDData
 
 from ... import checks, style, terminal_output
-from ...core.parallel import Executor
+from ...core.parallel import Executor, workers_for_memory
 from .. import utilities
 from ..frame_selection import GLOBAL_REFERENCE_KEY
 from ..image_collection import image_file_collection as make_image_file_collection
 from ..storage import float_dtype
 from .accounting import AlignmentResult, FilterAlignment, resolve_reference_index
-from .backends import align_frame, make_backend
+from .backends import align_frame, make_backend, reference_grid
 from .backends import crop_to_common_coverage as crop_frames_to_common_coverage
 
 _OBSERVATION_JD = "observation_jd_sort"
+
+#: Peak memory of one alignment worker per pixel of the reference grid
+#: (measured: ~100 B for ``wcs`` / ``aa_true`` at the same binning, ~55 B
+#: for bin-2 frames on a bin-1 grid; margin included) plus a fixed part.
+ALIGN_BYTES_PER_PIXEL = 120.0
+ALIGN_BYTES_FIXED = 3.0e8
+
+
+def alignment_workers(n_cores_multiprocessing: int | None, reference_path) -> int:
+    """Workers whose alignment fits into the available memory (61 Mpx
+    QHY600 grid: ~7 GB each), at most ``n_cores_multiprocessing``."""
+    try:
+        (ny, nx), _ = reference_grid(reference_path)
+    except (OSError, KeyError, ValueError):
+        return workers_for_memory(n_cores_multiprocessing, 0.0)
+    return workers_for_memory(
+        n_cores_multiprocessing, ALIGN_BYTES_PER_PIXEL * ny * nx + ALIGN_BYTES_FIXED
+    )
 
 
 def _jd_of(value, convert) -> float:
@@ -492,8 +510,15 @@ def align_image_main(
         f"Align {len(to_apply)} frame(s) onto the reference grid ({shift_method})",
         indent=2,
     )
+    n_workers = alignment_workers(n_cores_multiprocessing, reference_path_name)
+    if n_cores_multiprocessing is not None and 0 < n_workers < n_cores_multiprocessing:
+        terminal_output.print_to_terminal(
+            f"{n_workers} worker(s) instead of {n_cores_multiprocessing}: the free memory "
+            "limits the alignment onto this reference grid",
+            indent=2,
+        )
     executor = Executor(
-        n_cores_multiprocessing,
+        n_workers,
         n_tasks=len(to_apply),
         add_progress_bar=True,
     )

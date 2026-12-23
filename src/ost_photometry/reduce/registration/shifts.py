@@ -591,6 +591,32 @@ def calculate_xy_image_shifts(
     return image_shift, flip_necessary
 
 
+def warp_nearest(
+    values: np.ndarray, inverse_matrix: np.ndarray, output_shape: tuple[int, int],
+    cval: float = 0.0,
+) -> np.ndarray:
+    """Nearest-neighbour warp with a 3×3 inverse map in (x, y) (output →
+    input pixel), like ``skimage.transform.warp(order=0)``.
+
+    skimage has no fast path for order 0: it builds coordinate arrays of
+    the whole output (~100 B per pixel, 6 GB for a 61 Mpx QHY600 grid).
+    ``scipy.ndimage.affine_transform`` computes the coordinates on the fly.
+    """
+    from scipy.ndimage import affine_transform
+
+    h = np.asarray(inverse_matrix, dtype=float)
+    if not np.allclose(h[2], (0.0, 0.0, 1.0)):
+        raise ValueError("warp_nearest needs an affine map (last row 0, 0, 1)")
+    #   (x, y) → (row, col): swap the axes of the linear part and the offset
+    matrix = np.array([[h[1, 1], h[1, 0]], [h[0, 1], h[0, 0]]])
+    offset = np.array([h[1, 2], h[0, 2]])
+    return affine_transform(
+        np.asarray(values, dtype=float), matrix, offset=offset,
+        output_shape=tuple(int(n) for n in output_shape), order=0,
+        mode="constant", cval=float(cval),
+    )
+
+
 def astro_align(
         reference_ccd: CCDData, current_ccd:CCDData
     ) -> tuple[CCDData, SimilarityTransform]:
@@ -680,14 +706,8 @@ def astro_align(
         footprint_mask |= ~np.isfinite(image_uncertainty)
 
     def _warp_nearest(values: np.ndarray) -> np.ndarray:
-        return warp(
-            values,
-            inverse_map=transformation_coefficients.inverse,
-            output_shape=np.shape(reference_ccd.data),
-            order=0,
-            mode="constant",
-            cval=0.0,
-            preserve_range=True,
+        return warp_nearest(
+            values, transformation_coefficients.inverse.params, np.shape(reference_ccd.data)
         )
 
     outside_field = footprint_mask.copy()
