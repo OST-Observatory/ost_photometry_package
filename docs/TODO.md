@@ -621,45 +621,37 @@ Archive run of the field "HD 229588" (Sep 2024, QHY600 4x4, Clear 30 s,
 2 nights, 404 frames, 311 stars on all frames). The pointing target is
 Gaia DR3 4504497623459700992 = **MGAB-V1289** (VSX: EA/HW, HW Vir type,
 P = 0.106832 d, 16.6–19.2 mag g); the archive files the frames under
-HD 229588. Fixed already: aligned frames got the reference's `DATE-OBS`
-(see CHANGELOG). Open:
+HD 229588. Fixed (see CHANGELOG): aligned frames got the reference's
+`DATE-OBS`; forced photometry of the OOI (APER and PSF, default on);
+deep-eclipse outlier flags (runs measured with their faint flanks);
+period ambiguity and red noise; short darks as bias; Clear-only series;
+clear message for an unresolved object name; the `OBJECT` header in the
+plan report; `frame_quality.ecsv` JD from `DATE-OBS`.
 
-- **Forced photometry for the OOI (P1).** In eclipse the target drops
-  below the 5σ detection limit; with `protect_ooi` and the complete
-  intersection, the correlation then removes the whole frame: 22 of the
-  45 rejected frames are one primary eclipse (phase −0.01…+0.06), so the
-  deepest part of the light curve is missing. Measure the OOI (and
-  optionally every tracked star) at its known position on frames without
-  a detection (aperture at the track position, flux may be ~0 with a
-  large error), instead of rejecting the frame. Same issue for faint
-  novae / transients and for deep minima of Miras.
-- **Period "usable" too optimistic (P2).** LS gave P = 0.1337 d with
-  FAP 4·10⁻⁵⁸, "usable"; the VSX period folds better (binned χ²/ν 1.05
-  vs 1.26), and five alias peaks have nearly the same power
-  (0.47–0.51). Two nights cover only 2.7 + 1.5 h (~1.6 cycles), but the
-  two-cycle rule uses the baseline (1.1 d). Use the observed time (or
-  phase coverage) for the cycle count, report the power ratio of the
-  best to the next alias peak, and say "ambiguous" when it is close to 1.
-  Field stars show the red-noise side: SR / Mira variables (P 40–525 d)
-  get "usable" periods of 0.2–1.1 d at FAP 10⁻³⁶…10⁻¹⁰²; a common
-  1.106 d (≈ baseline) appears in two stars.
-- **Short darks as bias (P2).** The archive has no bias frames for these
-  setups; 0.51 s darkflats (median 544 ADU vs 552 ADU for 50 s darks) had
-  to be declared bias in `overrides.frame_types`. The plan could use the
-  shortest darks (≲ 1 s, cooled) as bias when no bias exists, with a note.
-- **Clear-only series (P3).** `archive_light_curve/4_light_curve.py` drops
-  Clear unless named in `filters`; with no other broadband filter it
-  stops with "No filter with at least 10 usable frames". Take Clear
-  (relative flux) when it is the only filter, with a warning.
-- **Unresolved object name (P2).** With Simbad / VizieR down and NED
-  failing, `Observation` builds `ObjectOfInterest(None, …)` and crashes
-  with "Cannot create a SkyCoord without data". Stop with a clear message
-  (set `ra_object` / `dec_object`), or fall back to `OBJCTRA` /
-  `OBJCTDEC` of the frames with a warning.
-- **Archive target vs pointing (P3).** The `OBJECT` header names the real
-  target; step 2 could print it when it differs from the archive object.
-- **`series_summary.ecsv`** of step 4 has `night = -1`, `jd = nan` for all
-  frames ("404 frames in 0 night(s)").
+Rerun with these fixes: all 404 frames kept (45 with the target forced,
+before 45 frames rejected), the primary eclipse is complete (relative flux
+down to ~0.09, ≈ 2.5 mag, consistent with VSX 16.6–19.2 g; reflection
+effect visible when folded on the VSX period). LS P = 0.1337 d is now
+"period ambiguous" (β = 2.9, Δχ² = 2.9 to the 0.1819 d alias), not
+"usable"; most field stars with spurious hour periods are ambiguous too.
+
+Open:
+
+- **Two-night daily aliases (P3).** With two nights the night-to-night
+  zero point decides which daily alias wins; two field stars (EW, VAR)
+  keep Δχ² > 10 on a daily alias. The note says "confirm with a third
+  night"; a joint fit of per-night offsets and the sinusoid would be the
+  real fix.
+- **Cycle count from the observed time (P3).** `PeriodResult.cycles` uses
+  the baseline (1.1 d for 2.7 + 1.5 h of data). The ambiguity test now
+  catches this case; counting cycles over the covered phase would be
+  stricter.
+- **Forced photometry of all tracked stars (P3).** Only the objects of
+  interest are forced; faint field variables (deep Mira minima) still
+  lose frames in the intersection.
+- **OOI position from the frames (P3).** Without Simbad / VizieR / NED the
+  run stops and asks for `ra_object` / `dec_object`; `OBJCTRA` /
+  `OBJCTDEC` of the frames could serve as a fallback with a warning.
 - The August 2024 part (2x2, Clear/V/R, 172 frames) has neither darks nor
   bias in the archive and stays unreduced.
 
@@ -1071,7 +1063,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 6. **P2:** Diagnostic plots — inventory, per-epoch plots as overview + examples, merge duplicates, tiers, explanations for students (see *Diagnostic plots*). Light curves: calibrator count (5σ), period search, colour vs phase, shape benchmark, pier-flip flat correction done.
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
-9. **P1/P2:** Light curves — forced photometry for the OOI on frames without a detection, period ambiguity / coverage-based "usable" (HD 229588 findings).
+9. **P3:** Light curves — two-night daily aliases, cycle count from the covered time, forced photometry of all tracked stars (HD 229588 follow-ups).
 10. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
 11. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
 12. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only after the pragmatic path, and only if course filenames are agreed).

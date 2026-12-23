@@ -428,7 +428,10 @@ flags nothing.
 
 Faint outliers are flagged only in short runs within one night (at most
 15 min at the series' cadence, at least 2 epochs): a coherent longer dip
-may be an eclipse. With a known ephemeris (OOI period and `transit_time`
+may be an eclipse. The run is measured with its faint flanks (points beyond
+2σ on the faint side, one scattered point and missing epochs bridged), so
+a deep eclipse whose core alone is shorter still counts with its ingress
+and egress. With a known ephemeris (OOI period and `transit_time`
 as BJD_TDB) faint points within ±0.05 in phase of phase 0 and 0.5 are never
 flagged, and the nightly normalisation uses the points outside these
 windows. With the transit duration (`transit_duration`, T14 in hours) the

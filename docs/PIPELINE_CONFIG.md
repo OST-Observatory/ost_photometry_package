@@ -87,6 +87,21 @@ Both methods feed the same downstream tables (`mag_<filter>`, `err_<filter>`). C
 
 **Unusable frames in multi-image extraction** (`extraction_mode="multi"`, C7): if a frame cannot determine an ePSF (too few usable stars, NaN/inf cutouts, empty photometry table) it is **skipped** with a warning and the rest of the series continues. If the reference image is skipped, the first remaining frame becomes the reference. If **every** frame fails, extraction still raises. Single-image mode (`extraction_mode="single"`, typical N2) still fails immediately on that image.
 
+### Forced photometry of the objects of interest: `forced_photometry_ooi`
+
+`forced_photometry_ooi=True` (default): when the star finder misses an
+object of interest on a frame — a deep eclipse, a faint minimum, a nova
+before outburst — the object is measured at its known sky position anyway
+(proper motion applied): `APER` puts the aperture there, `PSF` fits only
+the flux with the position fixed on the residual image (all other stars
+removed). The row is flagged `forced` (column `forced` = 1 in
+`light_curves.ecsv`, open markers in the light-curve plots). Without it the
+correlation drops the whole frame because the protected object is missing
+on it (HW Vir binary MGAB-V1289: 22 frames, the whole primary eclipse).
+A detection within `forced_photometry_radius_fwhm` (default 1) FWHM of the
+position counts as the object. The flux may be zero or negative (no
+magnitude then); the flux and differential light curves keep it.
+
 ### APER radii: `radius_aperture`, `inner_annulus_radius`, `outer_annulus_radius`, `radii_unit`
 
 One **radius per image** (not per star), in `radii_unit`:
@@ -614,12 +629,12 @@ Replot one night with `3_plot_lightcurve.py`; overlay nights with
 | `plot_light_curve_shape_models` | True | Shape benchmark per OOI and filter: constant, with a period also sinusoid and trapezoid minimum; χ²/ν, BIC (`diagnostics/lightcurves/shape_models_*`, `tables/shape_fits.ecsv`, one terminal line) |
 | `light_curve_period_search` | `none` | Period search on the differential curve of each OOI: `lombscargle` (pulsating / rotating stars), `bls` (transits, eclipses), `both`. Writes `tables/period_search.ecsv` and `diagnostics/lightcurves/periodogram_*`; one terminal line per object, filter and method |
 | `light_curve_period_min` / `light_curve_period_max` | None | Trial period range (d). Default 0.05 d (Lomb–Scargle) / 0.3 d (BLS) up to the baseline / half of it. Narrow it for long baselines (> ~95 d) |
-| `light_curve_period_fold` | True | OOI without `period` / `transit_time` are folded on the significant measured period with at least two cycles in the baseline (BLS first, else smallest FAP), title "measured" |
+| `light_curve_period_fold` | True | OOI without `period` / `transit_time` are folded on the significant measured period with at least two cycles in the baseline and no alias that fits as well (BLS first, else smallest FAP; see `ambiguous` in [DIAGNOSTICS.md](DIAGNOSTICS.md)), title "measured" |
 | `light_curve_calibrator_qc_n` | 3 | How many calibrators (largest excess RMS, excluding OOI) appear on the QC panel |
 | `light_curve_quantity` | `magnitude` | Use `mag_cal_*` when present; otherwise the normalized-flux fallback (Clear / no catalog ZP). `flux` forces that fallback even when `mag_cal_*` exist. |
 | `light_curve_color` | None | e.g. `B-V` colour rows and colour light curve |
 | `light_curve_time_scale` | `bjd_tdb` | Barycentric JD when RA/Dec + site exist; else `jd`. All times are mid-exposure (stacks: `MJD_MID` / `DATE-MID`), per filter (`observation_jd_<f>`). Folding uses `bjd_tdb` only (rows without it are left out) and reads `transit_time` as BJD_TDB: a full JD (`2459110.54167`) or an ISO date in TDB |
-| `light_curve_outlier_sigma` | 5 | Per-source MAD clip. Flags **short** faint runs (1–2 epochs) and any bright-side spike; a coherent eclipse dip (≥ 3 faint epochs) is kept. `None` disables. Flags stay in the table |
+| `light_curve_outlier_sigma` | 5 | Per-source MAD clip. Flags **short** faint runs (up to 15 min within a night, at least 2 epochs, measured with their faint flanks) and any bright-side spike; a coherent longer dip (eclipse) is kept. `None` disables. Flags stay in the table |
 | `light_curve_binning_factor` | None | Folded-curve phase bin width (0–1) or number of bins (≥ 1) |
 | `light_curve_differential` | True | Differential product (`dflux` / `dmag`: OOI / quiet comparison ensemble, instrumental magnitudes only) and `flag_epoch` |
 | `light_curve_ensemble_size` | 10 | Quiet comparison stars per filter |

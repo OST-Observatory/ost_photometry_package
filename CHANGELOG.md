@@ -13,6 +13,28 @@ section of this file.
 
 ### Added
 
+- **Forced photometry of the objects of interest** (`forced_photometry_ooi`,
+  default on): an object the finder misses on a frame is measured at its
+  known position (APER; PSF with the position fixed on the residual
+  image) and flagged `forced` (column in `light_curves.ecsv`, open markers
+  in the light-curve plots), instead of the correlation dropping the
+  frame. HW Vir binary MGAB-V1289: 22 frames of the primary eclipse were
+  lost before.
+- **Period search: ambiguity and red noise** (Lomb–Scargle): the red-noise
+  factor β of the residuals and the χ² difference to the best other peak
+  (an alias), scaled by χ²_ν β²; below 10 the period is `ambiguous` and not
+  used (`period_search.ecsv`: `red_noise_beta`, `alias_period`,
+  `alias_dchi2`, `ambiguous`). Two nights of Clear at high airmass gave
+  "usable" periods of hours for field stars with periods of months.
+- **Short darks as bias** (`PlanSettings.short_darks_as_bias_s`, default
+  1 s): a camera setup without bias frames uses its darks of at most 1 s
+  (e.g. dark flats) as bias when longer darks exist, so those can be
+  scaled to the light exposure times.
+- **Archive: the observer's target**: the plan report names the `OBJECT`
+  header of a target's lights when it differs from the archive object.
+- **Archive light curve: Clear only**: without another broadband filter
+  the unfiltered frames (Clear / L) are used, as relative flux.
+
 - **Pier-flip flat correction** (`pier_flip_flat_correction`, default
   off; `PierFlipFlatStep`, `analyze.pier_flip_flat`): after a meridian flip
   each star lies on another spot of the sensor, so the flat-field error
@@ -304,6 +326,17 @@ section of this file.
 
 ### Fixed
 
+- **Light-curve outliers: deep eclipses** were flagged when only their
+  core is beyond the clip (11 points of the MGAB-V1289 primary eclipse at
+  35 s cadence, split by a missing epoch). A faint run is now measured with
+  its flanks beyond 2σ (`OUTLIER_FLANK_SIGMA`) before it is compared with
+  the 15-min limit.
+- **Frame quality JD from `DATE-OBS`**: `frame_quality.ecsv` read only the
+  `JD` keyword (MaxIm); N.I.N.A. frames had `jd = nan`, and the archive
+  light curve reported "0 night(s)".
+- **Object without a position**: when the name cannot be resolved (CDS
+  down) `Observation` stops with a message naming `ra_object` /
+  `dec_object` instead of "Cannot create a SkyCoord without data".
 - **Aligned frames got the reference's observation time** (since the
   backend contract above, unreleased): the reference WCS put on every
   aligned frame carried the reference's `DATE-OBS` / `MJD-OBS`, which
