@@ -681,6 +681,8 @@ OBSERVABLE_COLUMNS = {
     "y_sensor": "y_sensor",
     # 1: frame from the other pier side than the reference (meridian flip)
     "pier_flip": "pier_flip",
+    # 1: not detected, measured at the known position (forced photometry)
+    "forced": "forced",
 }
 
 
@@ -767,6 +769,7 @@ def _empty_light_curves_table() -> Table:
             "x_sensor": np.array([], dtype=float),
             "y_sensor": np.array([], dtype=float),
             "pier_flip": np.array([], dtype=float),
+            "forced": np.array([], dtype=float),
             "night_id": np.array([], dtype=np.int64),
             "mag": np.array([], dtype=float),
             "mag_err": np.array([], dtype=float),
@@ -935,6 +938,7 @@ def _flag_candidate_runs(
     bright_is_high: bool,
     max_faint_run: int = 2,
     center: float | None = None,
+    flank: np.ndarray | None = None,
 ) -> np.ndarray:
     """Flag short faint runs and any bright-side run; keep longer faint dips.
 
@@ -942,6 +946,12 @@ def _flag_candidate_runs(
     stretched the light-curve y-axis. Eclipses are coherent *faint* runs
     longer than ``max_faint_run`` (default 2). Bright spikes (flux up /
     mag down) are never a transit and are always flagged.
+
+    ``flank`` (optional, same length as ``candidate``) marks weaker faint
+    points: a faint run is grown into neighbouring flank points and
+    non-finite epochs before its length is compared, so a deep eclipse
+    whose core alone is short still counts with its ingress and egress.
+    Only the candidates themselves are ever flagged.
     """
     out = np.zeros(len(candidate), dtype=bool)
     seq = np.asarray(candidate, dtype=bool)[order]
@@ -970,10 +980,42 @@ def _flag_candidate_runs(
             )
         else:
             is_bright = False
-        if is_bright or (j - i) <= int(max_faint_run):
+        length = j - i
+        if not is_bright and flank is not None:
+            length = _grown_run_length(y, flank, order, i, j)
+        if is_bright or length <= int(max_faint_run):
             out[run_idx] = True
         i = j
     return out
+
+
+def _grown_run_length(
+    y: np.ndarray, flank: np.ndarray, order: np.ndarray, i: int, j: int
+) -> int:
+    """Finite epochs of the run ``order[i:j]`` grown on both sides into
+    flank points and non-finite epochs (a NaN does not end a dip).
+
+    One epoch between two flank points is bridged: on a noisy ingress a
+    single point scatters back above the flank level.
+    """
+    ext = np.asarray(flank, dtype=bool)[order] | ~np.isfinite(y[order])
+    n = int(ext.size)
+    lo, hi = i, j
+    while True:
+        if lo > 0 and ext[lo - 1]:
+            lo -= 1
+        elif lo > 1 and ext[lo - 2]:
+            lo -= 2
+        else:
+            break
+    while True:
+        if hi < n and ext[hi]:
+            hi += 1
+        elif hi + 1 < n and ext[hi + 1]:
+            hi += 2
+        else:
+            break
+    return int(np.count_nonzero(np.isfinite(y[order[lo:hi]])))
 
 
 #: Half width (phase) of the transit / eclipse windows around phase 0 and
@@ -983,6 +1025,11 @@ ECLIPSE_WINDOW_PHASE = 0.05
 #: Faint runs shorter than this (minutes) are outliers (clouds, satellites);
 #: longer ones may be an eclipse. At least ``max_faint_run`` epochs.
 MAX_FAINT_RUN_MINUTES = 15.0
+
+#: Clip level (same units as ``sigma``) of the faint flanks a faint run is
+#: grown into before its length is compared: ingress and egress of an
+#: eclipse whose deep core alone is shorter than the limit.
+OUTLIER_FLANK_SIGMA = 2.0
 
 
 def eclipse_window_mask(
@@ -1058,8 +1105,10 @@ def flag_outliers_in_light_curves(
     Residuals are normalised by their errors (``mag_err`` / ``flux_err``)
     and the series' own scatter, see :func:`_clip_candidates`. A point is
     ``flag_outlier`` when it is such an outlier and either (1) its run of
-    such points (within one night) is short, at most ``max_faint_minutes``
-    and at least ``max_faint_run`` epochs at the series' cadence, or (2)
+    such points (within one night, grown into faint flank points beyond
+    :data:`OUTLIER_FLANK_SIGMA` and across missing epochs) is short, at
+    most ``max_faint_minutes`` and at least ``max_faint_run`` epochs at
+    the series' cadence, or (2)
     the run is on the bright side of the series median. Coherent faint dips
     longer than that (eclipses) stay unflagged; so do faint points inside a
     transit / eclipse window of a known ephemeris (``ephemerides``
@@ -1101,9 +1150,13 @@ def flag_outliers_in_light_curves(
             use_flux = bool(np.any(q == "flux"))
             y = flux[m] if use_flux else mag[m]
             e_all = flux_err if use_flux else mag_err
-            cand = _clip_candidates(y, sig, None if e_all is None else e_all[m])
+            e_m = None if e_all is None else e_all[m]
+            cand = _clip_candidates(y, sig, e_m)
             if not np.any(cand):
                 continue
+            center = float(np.nanmedian(y))
+            faint_side = (y < center) if use_flux else (y > center)
+            flank = _clip_candidates(y, min(sig, OUTLIER_FLANK_SIGMA), e_m) & faint_side
             t = times_all[m]
             steps = np.diff(np.sort(t[np.isfinite(t)]))
             steps = steps[steps > 0]
@@ -1120,12 +1173,11 @@ def flag_outliers_in_light_curves(
                 runs = _flag_candidate_runs(
                     y[sub], cand[sub], _time_sort_order(t[sub]),
                     bright_is_high=use_flux, max_faint_run=run_limit,
-                    center=float(np.nanmedian(y)),
+                    center=center, flank=flank[sub],
                 )
                 flagged[sub] = runs
             #   faint points in a known transit / eclipse window are kept
-            faint = (y < np.nanmedian(y)) if use_flux else (y > np.nanmedian(y))
-            flagged &= ~(in_window[m] & faint)
+            flagged &= ~(in_window[m] & faint_side)
             flag[idx] = flagged
     out["flag_outlier"] = flag
     return out

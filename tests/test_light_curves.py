@@ -349,6 +349,46 @@ def test_two_consecutive_spikes_flagged_eclipse_kept():
         assert not (lo < 15.0 < hi)
 
 
+def test_deep_eclipse_core_is_kept_with_its_flanks_short_dip_is_not():
+    """35 s cadence, 10 % noise: only the ~13-min core of a 30-min
+    V-shaped eclipse is beyond 5 sigma (shorter than the 15-min limit,
+    split by a NaN). Grown into ingress and egress it is a dip; a flat
+    3-point drop is not."""
+    with isolated_sys_modules():
+        mod = _load_light_curve()
+        cadence = 35.0 / 86400.0
+        n = 300
+        jd = 2460575.30 + np.arange(n) * cadence
+        rng = np.random.default_rng(3)
+        flux = 1.0 + rng.normal(0.0, 0.1, n)
+        mid = jd[100]
+        half = 15.0 / 1440.0
+        depth = np.clip(1.0 - np.abs(jd - mid) / half, 0.0, None) * 0.9
+        flux -= depth
+        flux[101] = np.nan
+        flux[220:223] = 0.3
+        tbl = Table(
+            {
+                "id": np.zeros(n, dtype=np.int64),
+                "filter": np.full(n, "Clear", dtype="U8"),
+                "quantity": np.full(n, "flux", dtype="U16"),
+                "mag": np.full(n, np.nan),
+                "flux": flux,
+                "flux_err": np.full(n, 0.1),
+                "jd": jd,
+            }
+        )
+        out = mod.flag_outliers_in_light_curves(tbl, sigma=5.0)
+        flag = np.asarray(out["flag_outlier"], dtype=bool)
+        eclipse = depth > 0
+        assert not np.any(flag[eclipse])
+        assert np.all(flag[220:223])
+        #   the core alone (no flanks) is short and would be flagged
+        mod.OUTLIER_FLANK_SIGMA = 5.0
+        core_only = mod.flag_outliers_in_light_curves(tbl, sigma=5.0)
+        assert np.any(np.asarray(core_only["flag_outlier"], dtype=bool)[eclipse])
+
+
 def test_bright_spike_run_is_flagged():
     with isolated_sys_modules():
         mod = _load_light_curve()

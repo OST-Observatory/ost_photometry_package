@@ -187,6 +187,13 @@ class ExtractionConfig:
     simbad_annotate_criteria: str | None = None
     sigma_value_background_clipping: float = 5.0
     multiplier_background_rms: float = 5.0
+    #: Objects of interest the finder misses on a frame (deep eclipse, faint
+    #: minimum) are measured at their known position (APER; PSF with the
+    #: position fixed) and flagged ``forced``, instead of losing the frame in
+    #: the correlation.
+    forced_photometry_ooi: bool = True
+    #: A detection within this many FWHM of the object counts as the object.
+    forced_photometry_radius_fwhm: float = 1.0
     size_epsf_region: int = 25
     size_extraction_region_epsf: int = 11
     epsf_fitter: str = "TRFLSQFitter"

@@ -1,5 +1,7 @@
 """Photometry extraction step (single or multi image per filter)."""
 
+import numpy as np
+
 from .... import terminal_output
 from ....core.parallel import start_plot_process
 from ....output_layout import diagnostics_dir
@@ -34,6 +36,23 @@ def _fill_missing_airmass(image_series, config: PipelineConfig) -> None:
         )
 
 
+def _ooi_coordinates(context: AnalysisContext):
+    """Sky positions of the objects of interest (SkyCoord) or ``None``."""
+    from astropy.coordinates import SkyCoord
+
+    ra, dec = [], []
+    for obj in getattr(context, "objects_of_interest", None) or []:
+        r, d = getattr(obj, "ra", None), getattr(obj, "dec", None)
+        try:
+            r, d = float(r), float(d)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(r) and np.isfinite(d):
+            ra.append(r)
+            dec.append(d)
+    return SkyCoord(ra, dec, unit="deg", frame="icrs") if ra else None
+
+
 def _site_altitude_m(config: PipelineConfig) -> float:
     location = getattr(config, "observatory_location", None)
     try:
@@ -61,6 +80,10 @@ class ExtractionStep(base.PipelineStep):
     ) -> AnalysisContext:
         ext = config.extraction
         mode = context.get_extraction_mode(config)
+        forced = {
+            "forced_coordinates": _ooi_coordinates(context) if ext.forced_photometry_ooi else None,
+            "forced_radius_fwhm": ext.forced_photometry_radius_fwhm,
+        }
         ref_id = ext.reference_image_index
         if ref_id == "auto":
             ref_id = 0
@@ -77,13 +100,14 @@ class ExtractionStep(base.PipelineStep):
 
             if mode == "single":
                 ref_image = image_series.image_list[ref_id]
-                main_extract(ref_image, **ext.main_extract_kwargs(fwhm=fwhm))
+                main_extract(ref_image, **ext.main_extract_kwargs(fwhm=fwhm), **forced)
             else:
                 extract_multiprocessing(
                     image_series,
                     ext.n_cores_multiprocessing,
                     fwhm_object_psf=fwhm_dict,
                     **ext.extract_multiprocessing_kwargs(),
+                    **forced,
                 )
 
             _fill_missing_airmass(image_series, config)

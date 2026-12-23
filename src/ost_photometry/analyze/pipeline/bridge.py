@@ -66,6 +66,9 @@ PER_FILTER_QC_COLUMNS = (
     "x_sensor",
     "y_sensor",
     "pier_flip",
+    # 1: the source was not detected on this frame and is measured at its
+    # known position (forced photometry of an object of interest)
+    "forced",
 )
 
 

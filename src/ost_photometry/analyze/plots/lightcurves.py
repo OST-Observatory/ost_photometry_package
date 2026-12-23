@@ -169,6 +169,23 @@ def _point_flags(tbl: Table) -> np.ndarray | None:
     return flag
 
 
+def _forced_points(tbl: Table) -> np.ndarray | None:
+    """Points measured at the known position because the object was not
+    detected on the frame (forced photometry, column ``forced``)."""
+    if "forced" not in tbl.colnames:
+        return None
+    values = np.asarray(tbl["forced"], dtype=float)
+    return np.isfinite(values) & (values > 0.5)
+
+
+def _legend_if_labelled(ax) -> None:
+    """Legend of the labelled point kinds (outlier, bad epoch, forced), once each."""
+    handles, labels = ax.get_legend_handles_labels()
+    unique = dict(zip(labels, handles, strict=True))
+    if unique:
+        ax.legend(unique.values(), unique.keys(), fontsize=8, loc="best", frameon=False)
+
+
 def _epoch_flags(tbl: Table) -> np.ndarray | None:
     if "flag_epoch" not in tbl.colnames:
         return None
@@ -237,10 +254,13 @@ def _scatter_with_flags(
     *,
     quantity: str,
     epoch_flag=None,
+    forced=None,
 ) -> None:
     """Good points, per-source outliers (open grey) and bad epochs (orange ×).
 
-    Both kinds of flagged points stay out of the y-limits.
+    Both kinds of flagged points stay out of the y-limits. ``forced`` good
+    points (object not detected, measured at its position) are drawn open:
+    they belong to the curve (a deep minimum) and set the y-limits.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -254,11 +274,14 @@ def _scatter_with_flags(
     else:
         bad_epoch = np.asarray(epoch_flag, dtype=bool) & ~flag
     good = ~flag & ~bad_epoch
-    if np.any(good):
+    forced_good = (np.zeros(x.size, dtype=bool) if forced is None
+                   else good & np.asarray(forced, dtype=bool))
+    detected = good & ~forced_good
+    if np.any(detected):
         ax.errorbar(
-            x[good],
-            y[good],
-            yerr=e[good],
+            x[detected],
+            y[detected],
+            yerr=e[detected],
             marker=".",
             markersize=4,
             linestyle="none",
@@ -266,6 +289,21 @@ def _scatter_with_flags(
             ecolor="dodgerblue",
             color="darkred",
             zorder=3,
+        )
+    if np.any(forced_good):
+        ax.errorbar(
+            x[forced_good],
+            y[forced_good],
+            yerr=e[forced_good],
+            marker="o",
+            markersize=4,
+            linestyle="none",
+            capsize=2,
+            ecolor="lightsteelblue",
+            color="darkred",
+            markerfacecolor="none",
+            zorder=3,
+            label="not detected: measured at its position",
         )
     if np.any(flag):
         ax.errorbar(
@@ -505,6 +543,7 @@ def light_curve_nights_fold_from_table(
                 night_order=nights,
                 labels=labels if wrap == 0 else {int(n): "_nolegend_" for n in nights},
             )
+    _legend_if_labelled(ax)
     ax.set_xlim(-0.02, float(cycles) + 0.02)
     ax.set_xlabel("Phase", fontsize=_LABEL_FS)
     ax.set_ylabel(ylabel or _ylabel(filter_, qty, magnitude_system), fontsize=_LABEL_FS)
@@ -627,7 +666,9 @@ def light_curve_jd_from_table(
 
     fig, ax = plt.subplots(figsize=_FIGSIZE)
     _draw_night_bands(ax, x, night)
-    _scatter_with_flags(ax, x, y, e, flag, quantity=qty, epoch_flag=_epoch_flags(tbl))
+    _scatter_with_flags(ax, x, y, e, flag, quantity=qty, epoch_flag=_epoch_flags(tbl),
+                        forced=_forced_points(tbl))
+    _legend_if_labelled(ax)
     ax.set_xlabel(xlabel, fontsize=_LABEL_FS)
     ax.set_ylabel(_ylabel(filter_, qty, magnitude_system, product), fontsize=_LABEL_FS)
     kind = "Differential light curve" if product == "differential" else "Light curve"
@@ -749,6 +790,7 @@ def light_curve_fold_from_table(
             flag,
             quantity=qty,
             epoch_flag=_epoch_flags(tbl),
+            forced=_forced_points(tbl),
         )
     bad = np.zeros(len(tbl), dtype=bool) if flag is None else np.asarray(flag, dtype=bool)
     epoch_flag = _epoch_flags(tbl)
@@ -771,6 +813,7 @@ def light_curve_fold_from_table(
                 zorder=4,
                 label="phase bins" if wrap == 0 else None,
             )
+    _legend_if_labelled(ax)
     ax.set_xlim(-0.02, float(cycles) + 0.02)
     ax.set_xlabel("Phase", fontsize=_LABEL_FS)
     ax.set_ylabel(_ylabel(filter_, qty, magnitude_system, product), fontsize=_LABEL_FS)

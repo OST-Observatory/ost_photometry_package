@@ -318,6 +318,8 @@ def _extraction_quality(
     flux = np.asarray(getattr(phot["flux_fit"], "value", phot["flux_fit"]), dtype=float)
     err = np.asarray(getattr(phot["flux_err"], "value", phot["flux_err"]), dtype=float)
     usable = ~saturated & ~masked
+    if FORCED_COLUMN in phot.colnames:
+        usable &= ~np.asarray(phot[FORCED_COLUMN], dtype=bool)
     coverage_mask = no_coverage if no_coverage.any() else None
     source_mask = getattr(image, "source_mask", None)
     #   To the total flux (growth curve to 6 FWHM, Moffat extrapolation): the
@@ -983,6 +985,9 @@ def check_epsf_stars(
     """
     #   Get object positions
     tbl_positions = image.positions
+    if tbl_positions is not None and FORCED_COLUMN in tbl_positions.colnames:
+        #   forced positions (undetected objects of interest) are no ePSF stars
+        tbl_positions = tbl_positions[~_forced_mask(tbl_positions)]
     identification_string = f"{image.image_id}. {image.filter_}"
     if tbl_positions is None or len(tbl_positions) == 0:
         raise ExtractionSkipError(
@@ -1436,6 +1441,75 @@ def _sanitize_pixel_error(error: np.ndarray) -> np.ndarray:
     return out
 
 
+def _append_rows(main: Table, extra: Table) -> Table:
+    """``main`` with the rows of ``extra`` (missing values: NaN / defaults),
+    plain columns and unique ``id``."""
+    from astropy.table import vstack
+
+    out = vstack([main, extra], join_type="outer", metadata_conflicts="silent")
+    for name in out.colnames:
+        column = out[name]
+        if getattr(column, "mask", None) is not None and np.any(column.mask):
+            fill = _default_value(np.asarray(column.data))
+            out[name] = column.filled(fill if fill is not None else 0)
+    if "id" in out.colnames:
+        out["id"] = np.arange(1, len(out) + 1)
+    return out
+
+
+def _fit_forced_psf(
+    photometry,
+    epsf,
+    data: np.ndarray,
+    error: np.ndarray,
+    error_fit: np.ndarray,
+    image_mask,
+    forced_xy: np.ndarray,
+    fit_shape: tuple[int, int],
+    aperture_radius: float,
+    r_in: float,
+    r_out: float,
+    fwhm: float,
+    *,
+    rm_background: bool = True,
+) -> Table | None:
+    """PSF flux at fixed positions on the residual image (all fitted stars
+    removed): objects of interest the finder did not detect.
+
+    Only the flux is fitted (x, y fixed); the local sky is the clipped
+    annulus median of the residual image. The table has the columns of the
+    main fit and ``forced = True``; ``meta['sky_err']`` holds the error of
+    the sky per row.
+    """
+    psf_size = 2 * int(np.ceil(r_out)) + 1
+    try:
+        model = photometry.make_model_image(np.shape(data), psf_shape=(psf_size, psf_size))
+    except (ValueError, TypeError, AttributeError):
+        model = np.zeros(np.shape(data))
+    residual = np.asarray(data, dtype=float) - model
+    fixed = epsf.copy()
+    fixed.x_0.fixed = True
+    fixed.y_0.fixed = True
+    init = Table({"x_0": forced_xy[:, 0], "y_0": forced_xy[:, 1],
+                  "flux_0": np.ones(len(forced_xy))})
+    sky_err = np.zeros(len(forced_xy))
+    if rm_background:
+        init["local_bkg"], sky_err = _masked_annulus_sky(
+            residual, error, image_mask, init["x_0"], init["y_0"], r_in, r_out, fwhm,
+        )
+    forced_fit = PSFPhotometry(
+        psf_model=fixed, fit_shape=fit_shape, finder=None, aperture_radius=aperture_radius,
+        fitter=TRFLSQFitter(),
+    )
+    try:
+        tbl = forced_fit(data=residual, error=error_fit, mask=image_mask, init_params=init)
+    except (ValueError, TypeError, RuntimeError):
+        return None
+    tbl[FORCED_COLUMN] = np.ones(len(tbl), dtype=bool)
+    tbl.meta["sky_err"] = np.asarray(sky_err, dtype=float)
+    return tbl
+
+
 def extraction_epsf(
     image: AnalysisImage,
     background_rms: float,
@@ -1478,9 +1552,18 @@ def extraction_epsf(
     filter_ = image.filter_
 
     initial_positions = None
+    forced_xy = np.empty((0, 2))
     if use_initial_positions:
         try:
             positions_flux = image.positions
+            forced = _forced_mask(positions_flux)
+            if forced.any():
+                #   fitted afterwards at fixed positions (_fit_forced_psf)
+                forced_xy = np.column_stack([
+                    np.asarray(positions_flux["x_centroid"], dtype=float)[forced],
+                    np.asarray(positions_flux["y_centroid"], dtype=float)[forced],
+                ])
+                positions_flux = positions_flux[~forced]
             initial_positions = Table(
                 names=["x_0", "y_0", "flux_0"],
                 data=[
@@ -1624,6 +1707,24 @@ def extraction_epsf(
     else:
         result_tbl = photometry(data=data, error=error_fit, mask=image_mask)
         x_start = y_start = None
+
+    result_tbl[FORCED_COLUMN] = np.zeros(len(result_tbl), dtype=bool)
+    if len(forced_xy):
+        forced_tbl = _fit_forced_psf(
+            photometry, epsf, data, error, error_fit, image_mask, forced_xy,
+            fit_shape, aperture_radius, r_in, r_out, float(fwhm),
+            rm_background=rm_background,
+        )
+        if forced_tbl is not None and sky_err is not None and len(sky_err) == len(result_tbl):
+            sky_err = np.concatenate([np.asarray(sky_err, dtype=float), forced_tbl.meta.pop("sky_err")])
+        elif forced_tbl is not None:
+            forced_tbl.meta.pop("sky_err", None)
+            sky_err = None
+        if forced_tbl is not None:
+            result_tbl = _append_rows(result_tbl, forced_tbl)
+            if x_start is not None:
+                x_start = np.concatenate([x_start, forced_xy[:, 0]])
+                y_start = np.concatenate([y_start, forced_xy[:, 1]])
 
     if "flux_err" not in result_tbl.colnames:
         raise RuntimeError(
@@ -1837,6 +1938,109 @@ def aperture_radius_for_seeing(
     return radius_aperture, None
 
 
+#: A detection closer than this (in FWHM) to an object of interest is taken
+#: as the object; farther, the object is measured at its own position.
+FORCED_MATCH_RADIUS_FWHM = 1.0
+
+#: Column of the photometry / positions tables: 1 where the source was not
+#: detected and is measured at a given sky position (forced photometry).
+FORCED_COLUMN = "forced"
+
+
+def _default_value(column):
+    kind = np.asarray(column).dtype.kind
+    if kind == "f":
+        return np.nan
+    if kind in "iu":
+        return -1
+    if kind == "b":
+        return False
+    if kind in "US":
+        return ""
+    return None
+
+
+def forced_pixel_positions(
+    image: AnalysisImage,
+    coordinates,
+    radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
+) -> np.ndarray:
+    """``(k, 2)`` pixel positions of the ``coordinates`` (SkyCoord) on
+    ``image`` without a detection within ``radius_fwhm`` FWHM.
+
+    Objects outside the frame, a frame without WCS or ``coordinates``
+    ``None`` give no positions.
+    """
+    from .utils.photometry import xy_column_names
+
+    empty = np.empty((0, 2))
+    wcs_image = getattr(image, "wcs", None)
+    if coordinates is None or wcs_image is None or not getattr(wcs_image, "has_celestial", False):
+        return empty
+    coordinates = coordinates if coordinates.shape else coordinates.reshape((1,))
+    try:
+        x, y = (np.atleast_1d(np.asarray(v, dtype=float))
+                for v in wcs_image.celestial.world_to_pixel(coordinates))
+    except (ValueError, TypeError):
+        return empty
+    ny, nx = np.shape(image.get_data())[:2]
+    inside = np.isfinite(x) & np.isfinite(y) & (x >= 0) & (x <= nx - 1) & (y >= 0) & (y <= ny - 1)
+    x, y = x[inside], y[inside]
+    tbl = image.positions
+    xy_names = None if tbl is None or len(tbl) == 0 else xy_column_names(tbl)
+    if xy_names is not None and x.size:
+        fwhm = float(getattr(image, "fwhm", float("nan")) or float("nan"))
+        radius = radius_fwhm * (fwhm if np.isfinite(fwhm) and fwhm > 0 else 4.0)
+        dx = np.asarray(tbl[xy_names[0]], dtype=float)[None, :] - x[:, None]
+        dy = np.asarray(tbl[xy_names[1]], dtype=float)[None, :] - y[:, None]
+        detected = np.nanmin(np.hypot(dx, dy), axis=1) <= radius
+        x, y = x[~detected], y[~detected]
+    return np.column_stack([x, y]) if x.size else empty
+
+
+def add_forced_positions(
+    image: AnalysisImage,
+    coordinates,
+    radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
+) -> int:
+    """Append the undetected ``coordinates`` to ``image.positions``.
+
+    The new rows carry the pixel position and ``forced = True`` (other
+    finder columns NaN); every row gets the ``forced`` column. Returns the
+    number of forced positions.
+    """
+    xy = forced_pixel_positions(image, coordinates, radius_fwhm)
+    tbl = image.positions
+    if tbl is None or len(tbl) == 0:
+        if not len(xy):
+            return 0
+        tbl = Table({"x_centroid": np.empty(0), "y_centroid": np.empty(0), "flux": np.empty(0)})
+    if FORCED_COLUMN not in tbl.colnames:
+        tbl[FORCED_COLUMN] = np.zeros(len(tbl), dtype=bool)
+    from .utils.photometry import xy_column_names
+
+    x_name, y_name = xy_column_names(tbl) or ("x_centroid", "y_centroid")
+    next_id = int(np.max(tbl["id"])) + 1 if "id" in tbl.colnames and len(tbl) else 1
+    for k, (x, y) in enumerate(xy):
+        row = {name: _default_value(tbl[name]) for name in tbl.colnames}
+        row.update({x_name: float(x), y_name: float(y), FORCED_COLUMN: True})
+        if "flux" in row:
+            row["flux"] = 0.0
+        if "id" in row:
+            row["id"] = next_id + k
+        tbl.add_row([row[name] for name in tbl.colnames])
+    image.positions = tbl
+    return len(xy)
+
+
+def _forced_mask(tbl: Table | None) -> np.ndarray:
+    if tbl is None:
+        return np.zeros(0, dtype=bool)
+    if FORCED_COLUMN not in tbl.colnames:
+        return np.zeros(len(tbl), dtype=bool)
+    return np.asarray(tbl[FORCED_COLUMN], dtype=bool)
+
+
 def define_apertures(
     image: AnalysisImage,
     aperture_radius: float,
@@ -2016,6 +2220,8 @@ def extraction_aperture(
         error=uncertainty,
     )
     photometry_tbl["aperture_masked_fraction"] = masked_fraction
+    photometry_tbl[FORCED_COLUMN] = _forced_mask(image.positions) if len(
+        _forced_mask(image.positions)) == len(photometry_tbl) else np.zeros(len(photometry_tbl), bool)
 
     aperture_area = aperture.area_overlap(data, mask=phot_mask)
 
@@ -2229,9 +2435,13 @@ def extract_multiprocessing(
     fwhm_estimate_min: float = 2.0,
     fwhm_estimate_max: float = 15.0,
     saturation_fraction: float = 0.9,
+    forced_coordinates=None,
+    forced_radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
 ) -> None:
     """
     Extract flux and object positions using multiprocessing
+
+    ``forced_coordinates``: see :func:`main_extract`.
     """
     filter_ = image_series.filter_
 
@@ -2291,6 +2501,8 @@ def extract_multiprocessing(
                 "fwhm_estimate_min": fwhm_estimate_min,
                 "fwhm_estimate_max": fwhm_estimate_max,
                 "saturation_fraction": saturation_fraction,
+                "forced_coordinates": forced_coordinates,
+                "forced_radius_fwhm": forced_radius_fwhm,
             },
         )
 
@@ -2309,6 +2521,18 @@ def extract_multiprocessing(
             f"{filter_}: {len(counts)} image(s) extracted, stars per image "
             f"{int(np.median(counts))} (median, {min(counts)}–{max(counts)})",
             indent=2, style_name="OKGREEN",
+        )
+    n_forced = sum(
+        1 for img in image_series.image_list
+        if getattr(img, "photometry", None) is not None
+        and FORCED_COLUMN in img.photometry.colnames
+        and np.any(np.asarray(img.photometry[FORCED_COLUMN], dtype=bool))
+    )
+    if n_forced:
+        terminal_output.print_to_terminal(
+            f"{filter_}: object of interest not detected on {n_forced} image(s): measured at "
+            "its position (forced photometry, column 'forced' of light_curves.ecsv)",
+            indent=2,
         )
     if skipped:
         terminal_output.print_to_terminal(
@@ -2365,9 +2589,16 @@ def main_extract(
     fwhm_estimate_min: float = 2.0,
     fwhm_estimate_max: float = 15.0,
     saturation_fraction: float = 0.9,
+    forced_coordinates=None,
+    forced_radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
 ) -> None | tuple[int, Table | None]:
     """
     Main function to extract the information from the individual images
+
+    ``forced_coordinates`` (SkyCoord, objects of interest): positions the
+    finder did not detect are measured anyway (APER at the position, PSF
+    with the position fixed), flagged ``forced``; the frame is not lost
+    when the object is below the detection limit (deep eclipse).
     """
     if multiprocessing:
         #   one of many images in parallel: warnings only, the rest details
@@ -2427,6 +2658,16 @@ def main_extract(
         finder_min_separation_fwhm=finder_min_separation_fwhm,
         finder_fwhm_scale_range=finder_fwhm_scale_range,
     )
+
+    if forced_coordinates is not None:
+        n_forced = add_forced_positions(image, forced_coordinates, forced_radius_fwhm)
+        if n_forced:
+            msg = (f"{n_forced} object(s) of interest not detected: measured at the "
+                   "known position (forced photometry)")
+            if terminal_logger is not None:
+                terminal_logger.add_to_cache(msg, indent=3)
+            else:
+                terminal_output.print_to_terminal(msg, indent=3)
 
     gallery = image.image_id != id_reference_image
     plot_dir = _extraction_qc_dir(image, gallery=gallery)
@@ -2587,6 +2828,8 @@ def main_extract(
                 f"valid: use either APER or PSF {style.Bcolors.ENDC}"
             )
 
+        if image.photometry is not None and FORCED_COLUMN not in image.photometry.colnames:
+            image.photometry[FORCED_COLUMN] = np.zeros(len(image.photometry), dtype=bool)
         if image.photometry is None or len(image.photometry) == 0:
             raise ExtractionSkipError(
                 f"No photometric measurements remain for image {image.image_id} "
@@ -2670,8 +2913,11 @@ def main_extract(
 
 
 __all__ = [
+    "FORCED_COLUMN",
     "ExtractionSkipError",
+    "add_forced_positions",
     "apertures_from_xy",
+    "forced_pixel_positions",
     "main_extract",
     "extract_multiprocessing",
     "resolve_aperture_radii",
