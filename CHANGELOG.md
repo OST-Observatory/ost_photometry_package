@@ -26,6 +26,12 @@ section of this file.
   used (`period_search.ecsv`: `red_noise_beta`, `alias_period`,
   `alias_dchi2`, `ambiguous`). Two nights of Clear at high airmass gave
   "usable" periods of hours for field stars with periods of months.
+- **Period search: daily aliases and phase coverage**: the daily aliases
+  f ± 1, 2 d⁻¹ are compared explicitly (with two consecutive nights they
+  lay inside the window around the peak and were never a rival; HD 229588
+  field stars EW / VAR had "usable" daily-alias periods); a period whose
+  fold leaves more than half of the cycle without points is not used
+  (`phase_gap` in `period_search.ecsv`, "cycle not covered").
 - **Short darks as bias** (`PlanSettings.short_darks_as_bias_s`, default
   1 s): a camera setup without bias frames uses its darks of at most 1 s
   (e.g. dark flats) as bias when longer darks exist, so those can be

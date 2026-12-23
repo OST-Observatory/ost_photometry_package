@@ -9,6 +9,7 @@ import pytest
 from astropy.table import Table
 
 from ost_photometry.analyze.post_processing.period_search import (
+    largest_phase_gap,
     period_results_table,
     period_series,
     period_summary,
@@ -91,6 +92,49 @@ def test_trends_and_two_short_nights_give_an_ambiguous_period():
     assert r.ambiguous and not r.usable and "ambiguous" in r.note
     assert "period ambiguous" in period_summary(r)
     assert "third night" in r.note
+
+
+def test_largest_phase_gap():
+    assert largest_phase_gap(np.linspace(0.0, 1.0, 101), 1.0) == pytest.approx(0.01)
+    # one night per day at the same hour, P = 0.5 d: one phase stretch
+    t = np.concatenate([n + np.linspace(0.0, 0.05, 20) for n in range(5)])
+    assert largest_phase_gap(t, 0.5) == pytest.approx(0.9, abs=1e-9)
+    assert np.isnan(largest_phase_gap(t, 0.0))
+
+
+def test_same_hour_every_night_leaves_the_cycle_uncovered():
+    """1 h per night, 6 nights, P = 0.5 d: every night sees the same phase
+    (and so of every daily alias above 0.3 d)."""
+    t = _times(range(6), per_night=40, length=1.0 / 24.0)
+    tbl = _table(t, 0.05 * np.sin(2 * np.pi * (t - T_START) / 0.5))
+    r = search_period(tbl, "lombscargle", min_period=0.3)
+    assert r.significant
+    assert r.phase_gap > 0.5 and r.sparse
+    assert not r.usable
+    assert "phase coverage" in r.note
+    assert "no period" in period_summary(r) or "ambiguous" in period_summary(r)
+
+
+def test_one_snapshot_per_night_covers_a_long_period():
+    """1 h per night over 14 nights: 0.6 d observed, but the fold on
+    P = 5.3 d is covered (coverage is not the observed time)."""
+    t = _times(range(14), per_night=15, length=1.0 / 24.0)
+    assert largest_phase_gap(t, 5.3) < 0.25
+
+
+def test_two_nights_compare_the_daily_aliases():
+    """Two consecutive nights: the daily aliases lie within ±1.5 / baseline
+    of the peak and are compared explicitly; 2 h per night cannot tell
+    them apart."""
+    t = _times(range(2), per_night=120, length=2.0 / 24.0)
+    offsets = np.where(t < T_START + 1.0, 0.0, 0.015)
+    tbl = _table(t, 0.1 * np.sin(2 * np.pi * (t - T_START) / 0.13) + offsets, seed=4)
+    r = search_period(tbl, "lombscargle")
+    assert r.significant and r.n_nights == 2
+    assert 1.5 / r.baseline > 1.0
+    df = abs(1.0 / r.alias_period - 1.0 / r.period)
+    assert round(df) in (1, 2) and abs(df - round(df)) < 0.25
+    assert r.ambiguous and not r.usable
 
 
 def test_bls_recovers_a_transit():

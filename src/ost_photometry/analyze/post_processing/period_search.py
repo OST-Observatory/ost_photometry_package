@@ -13,7 +13,7 @@ The FAP assumes white noise. Trends within a night (extinction in Clear,
 slow variables) make it far too small, so the Lomb–Scargle result also
 carries the red-noise factor β (Pont et al. 2006: scatter of the residuals
 binned over 15–60 min against white noise) and the χ² difference to the
-best other peak (an alias), scaled by χ²_ν β². Below
+best other peak or daily alias (f ± 1, 2 d⁻¹), scaled by χ²_ν β². Below
 :data:`ALIAS_DCHI2_LIMIT` the period is ambiguous and not used.
 Teaching point: measure the period, do not paste it — and check 2P, since
 an eclipsing binary with two similar minima shows up at half its period
@@ -36,6 +36,10 @@ BLS_DURATIONS = (0.03, 0.045, 0.06, 0.08, 0.11, 0.15, 0.2)
 #: Lomb–Scargle: the best period is ambiguous when another peak fits
 #: within this χ² (scaled by χ²_ν and β², i.e. ~3σ for independent points).
 ALIAS_DCHI2_LIMIT = 10.0
+
+#: A period is not used when the fold leaves a larger part of the cycle
+#: without points (largest gap between neighbouring phases, wrap included).
+MAX_PHASE_GAP = 0.5
 
 #: Red-noise factor above which the FAP is flagged as too optimistic.
 RED_NOISE_BETA_NOTE = 1.5
@@ -77,6 +81,8 @@ class PeriodResult:
     alias_period: float = float("nan")
     alias_dchi2: float = float("nan")
     red_noise_beta: float = float("nan")
+    #: Largest gap between neighbouring phases of the fold (0–1).
+    phase_gap: float = float("nan")
     periods: np.ndarray = field(default_factory=lambda: np.array([]), repr=False)
     powers: np.ndarray = field(default_factory=lambda: np.array([]), repr=False)
     time_scale: str = "bjd_tdb"
@@ -92,10 +98,28 @@ class PeriodResult:
         return bool(np.isfinite(self.alias_dchi2) and self.alias_dchi2 < ALIAS_DCHI2_LIMIT)
 
     @property
+    def sparse(self) -> bool:
+        """The fold leaves more than :data:`MAX_PHASE_GAP` of the cycle empty."""
+        return bool(np.isfinite(self.phase_gap) and self.phase_gap > MAX_PHASE_GAP)
+
+    @property
     def usable(self) -> bool:
-        """Significant, at least two cycles and not ambiguous: a period,
-        not only a trend or one of several aliases."""
-        return self.significant and self.cycles >= 2.0 and not self.ambiguous
+        """Significant, at least two cycles, the cycle covered and not
+        ambiguous: a period, not only a trend or one of several aliases."""
+        return (self.significant and self.cycles >= 2.0 and not self.sparse
+                and not self.ambiguous)
+
+
+def largest_phase_gap(t: np.ndarray, period: float) -> float:
+    """Largest gap between neighbouring phases of ``t`` folded on
+    ``period`` (wrap from the last to the first phase included)."""
+    t = np.asarray(t, dtype=float)
+    t = t[np.isfinite(t)]
+    if t.size == 0 or not (np.isfinite(period) and period > 0):
+        return float("nan")
+    phase = np.sort(np.mod(t - t[0], period) / period)
+    gaps = np.diff(np.concatenate([phase, [phase[0] + 1.0]]))
+    return float(gaps.max())
 
 
 def period_series(sub: Table) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] | None:
@@ -174,6 +198,25 @@ def _best_alias(freq: np.ndarray, power: np.ndarray, i: int, baseline: float) ->
     if not outside.any():
         return None
     return int(np.argmax(np.where(outside, power, -np.inf)))
+
+
+#: Daily aliases compared explicitly (cycles per day): with a short
+#: baseline (two nights) they lie within ±1.5 / baseline of the best peak.
+DAILY_ALIAS_OFFSETS = (-2.0, -1.0, 1.0, 2.0)
+
+#: Half width (cycles per day) of the window around ``f ± k`` searched for
+#: the alias peak.
+DAILY_ALIAS_WINDOW = 0.25
+
+
+def _daily_aliases(freq: np.ndarray, power: np.ndarray, i: int) -> list[int]:
+    """Index of the highest peak near each daily alias ``f_i ± 1, 2`` d⁻¹."""
+    out = []
+    for k in DAILY_ALIAS_OFFSETS:
+        near = np.abs(freq - (freq[i] + k)) < DAILY_ALIAS_WINDOW
+        if near.any():
+            out.append(int(np.flatnonzero(near)[np.argmax(power[near])]))
+    return out
 
 
 def _frequency_grid(baseline: float, min_period: float, max_period: float, df: float):
@@ -269,9 +312,14 @@ def search_period(
         weights = 1.0 / e**2
         chi2_ref = float(np.sum(weights * (y - np.average(y, weights=weights)) ** 2))
         chi2_nu = chi2_ref * (1.0 - float(power[i])) / max(len(t) - 3, 1)
-        j = _best_alias(freq, np.asarray(power), i, baseline)
+        power = np.asarray(power)
+        j = _best_alias(freq, power, i, baseline)
+        rivals = ([] if j is None else [j]) + (_daily_aliases(freq, power, i) if n_nights > 1 else [])
         alias_period = alias_dchi2 = float("nan")
-        if j is not None:
+        if rivals:
+            #   the rival that fits best: the generic second peak, or a daily
+            #   alias hidden inside ±1.5 / baseline of a two-night series
+            j = max(rivals, key=lambda k: power[k])
             alias_period = float(1.0 / freq[j])
             scale = max(chi2_nu, 1.0) * (beta if np.isfinite(beta) else 1.0) ** 2
             alias_dchi2 = chi2_ref * float(power[i] - power[j]) / scale
@@ -311,6 +359,10 @@ def search_period(
             n_nights=n_nights, significant=bool(np.isfinite(sde) and sde > sde_limit),
             periods=periods, powers=power, time_scale=time_scale,
         )
+    result.phase_gap = largest_phase_gap(t, result.period)
+    if result.significant and result.sparse:
+        notes.append(f"phase coverage: {result.phase_gap:.0%} of the cycle has no points; "
+                     "the period is not constrained, observe other phases")
     if result.significant and n_nights > 1:
         aliases = [1.0 / abs(1.0 / result.period + k) for k in (-1.0, 1.0)
                    if abs(1.0 / result.period + k) > 1e-6]
@@ -340,6 +392,8 @@ def period_summary(result: PeriodResult) -> str:
         verdict = "significant"
     elif result.significant and result.ambiguous:
         verdict = "significant variation, period ambiguous"
+    elif result.significant and result.sparse and result.cycles >= 2.0:
+        verdict = "significant variation, cycle not covered: no period"
     elif result.significant:
         verdict = "significant variation, but fewer than two cycles: no period"
     else:
@@ -356,28 +410,30 @@ def period_results_table(rows: list[tuple[int, str, str, PeriodResult]]) -> Tabl
     """``period_search.ecsv``: one row per (source, filter, method)."""
     names = ("id", "object_name", "filter", "method", "period", "period_err", "t0", "time_scale",
              "power", "fap", "sde", "amplitude_mag", "duration_d", "n_points", "n_nights",
-             "baseline_d", "red_noise_beta", "alias_period", "alias_dchi2", "significant",
-             "ambiguous", "usable", "note")
+             "baseline_d", "red_noise_beta", "alias_period", "alias_dchi2", "phase_gap",
+             "significant", "ambiguous", "usable", "note")
     data = [
         (int(sid), str(name), str(filt), r.method, r.period, r.period_err, r.t0, r.time_scale,
          r.power, r.fap, r.sde, r.amplitude, r.duration, r.n_points, r.n_nights, r.baseline,
-         r.red_noise_beta, r.alias_period, r.alias_dchi2, r.significant, r.ambiguous,
-         r.usable, r.note)
+         r.red_noise_beta, r.alias_period, r.alias_dchi2, r.phase_gap, r.significant,
+         r.ambiguous, r.usable, r.note)
         for sid, name, filt, r in rows
     ]
     dtypes = (np.int64, "U64", "U16", "U16", float, float, float, "U8", float, float, float,
-              float, float, np.int64, np.int64, float, float, float, float, bool, bool, bool,
-              "U400")
+              float, float, np.int64, np.int64, float, float, float, float, float, bool, bool,
+              bool, "U400")
     return Table(rows=data or None, names=names, dtype=dtypes)
 
 
 __all__ = [
     "ALIAS_DCHI2_LIMIT",
     "BLS_DURATIONS",
+    "MAX_PHASE_GAP",
     "PERIOD_METHODS",
     "PeriodResult",
     "period_results_table",
     "period_series",
+    "largest_phase_gap",
     "period_summary",
     "red_noise_beta",
     "search_period",

@@ -633,25 +633,27 @@ before 45 frames rejected), the primary eclipse is complete (relative flux
 down to ~0.09, ≈ 2.5 mag, consistent with VSX 16.6–19.2 g; reflection
 effect visible when folded on the VSX period). LS P = 0.1337 d is now
 "period ambiguous" (β = 2.9, Δχ² = 2.9 to the 0.1819 d alias), not
-"usable"; most field stars with spurious hour periods are ambiguous too.
+"usable"; field stars with spurious hour periods are ambiguous too,
+including the EW and VAR stars on daily aliases (explicit daily-alias
+comparison, 2026-12-23).
 
 Open:
 
-- **Two-night daily aliases (P3).** With two nights the night-to-night
-  zero point decides which daily alias wins; two field stars (EW, VAR)
-  keep Δχ² > 10 on a daily alias. The note says "confirm with a third
-  night"; a joint fit of per-night offsets and the sinusoid would be the
-  real fix.
-- **Cycle count from the observed time (P3).** `PeriodResult.cycles` uses
-  the baseline (1.1 d for 2.7 + 1.5 h of data). The ambiguity test now
-  catches this case; counting cycles over the covered phase would be
-  stricter.
+- **Period error with night offsets (P3).** Simulation: 3 nights of 4 h,
+  P = 0.8 d (~2.5 cycles), 1 % zero-point offsets from night to night:
+  in 4 of 25 cases P is 3–4 % off at a quoted `period_err` of 0.1 %
+  (Horne & Baliunas ignores the offsets). Fit per-night offsets with the
+  sinusoid (linear least squares on night-demeaned sin / cos bases) or
+  inflate the error from the spread between that fit and the plain one. Daily aliases of two nights and the phase coverage are done
+  (compared explicitly, `phase_gap`).
 - **Forced photometry of all tracked stars (P3).** Only the objects of
   interest are forced; faint field variables (deep Mira minima) still
   lose frames in the intersection.
-- **OOI position from the frames (P3).** Without Simbad / VizieR / NED the
-  run stops and asks for `ra_object` / `dec_object`; `OBJCTRA` /
-  `OBJCTDEC` of the frames could serve as a fallback with a warning.
+- **OOI position from the frames — not done (decision).** `OBJCTRA` /
+  `OBJCTDEC` is the pointing, not the object: in this field the archive
+  name (HD 229588) and the pointing (the Gaia star) differ, and forced
+  photometry would measure the wrong star under the requested name. The
+  run stops and asks for `ra_object` / `dec_object` instead.
 - The August 2024 part (2x2, Clear/V/R, 172 frames) has neither darks nor
   bias in the archive and stays unreduced.
 
@@ -1063,7 +1065,7 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 6. **P2:** Diagnostic plots — inventory, per-epoch plots as overview + examples, merge duplicates, tiers, explanations for students (see *Diagnostic plots*). Light curves: calibrator count (5σ), period search, colour vs phase, shape benchmark, pier-flip flat correction done.
 7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
 8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
-9. **P3:** Light curves — two-night daily aliases, cycle count from the covered time, forced photometry of all tracked stars (HD 229588 follow-ups).
+9. **P3:** Light curves — period error with night offsets, forced photometry of all tracked stars (HD 229588 follow-ups).
 10. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
 11. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
 12. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only after the pragmatic path, and only if course filenames are agreed).

@@ -90,8 +90,16 @@ def plot_periodogram(
         ax.set_xlabel("Trial period [d]")
         ax.set_ylabel(_METHOD_LABEL.get(r.method, "power"))
         significance = f"FAP {r.fap:.1e}" if r.method == "lombscargle" else f"SDE {r.sde:.1f}"
-        verdict = ("significant" if r.usable else
-                   "significant, < 2 cycles" if r.significant else "not significant")
+        if r.usable:
+            verdict = "significant"
+        elif not r.significant:
+            verdict = "not significant"
+        elif r.ambiguous:
+            verdict = "significant, ambiguous"
+        elif r.cycles < 2.0:
+            verdict = "significant, < 2 cycles"
+        else:
+            verdict = "significant, cycle not covered"
         title = f"{r.method}: P = {r.period:.6f} ± {r.period_err:.6f} d, {significance} ({verdict})"
         if r.note:
             title += "\n" + "\n".join(textwrap.wrap(r.note, 95))
