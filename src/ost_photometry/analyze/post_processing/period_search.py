@@ -9,6 +9,12 @@ or bad epochs stay out. Times are BJD_TDB (JD when no row has one).
 Significance: Lomb–Scargle false-alarm probability (Baluev 2008, the
 probability that noise alone gives a peak this high), BLS signal detection
 efficiency SDE = (peak − mean) / standard deviation of the periodogram.
+The FAP assumes white noise. Trends within a night (extinction in Clear,
+slow variables) make it far too small, so the Lomb–Scargle result also
+carries the red-noise factor β (Pont et al. 2006: scatter of the residuals
+binned over 15–60 min against white noise) and the χ² difference to the
+best other peak (an alias), scaled by χ²_ν β². Below
+:data:`ALIAS_DCHI2_LIMIT` the period is ambiguous and not used.
 Teaching point: measure the period, do not paste it — and check 2P, since
 an eclipsing binary with two similar minima shows up at half its period
 in Lomb–Scargle.
@@ -26,6 +32,16 @@ PERIOD_METHODS = ("lombscargle", "bls")
 #: BLS trial durations (days); durations of half the shortest trial period
 #: or more are skipped.
 BLS_DURATIONS = (0.03, 0.045, 0.06, 0.08, 0.11, 0.15, 0.2)
+
+#: Lomb–Scargle: the best period is ambiguous when another peak fits
+#: within this χ² (scaled by χ²_ν and β², i.e. ~3σ for independent points).
+ALIAS_DCHI2_LIMIT = 10.0
+
+#: Red-noise factor above which the FAP is flagged as too optimistic.
+RED_NOISE_BETA_NOTE = 1.5
+
+#: Bin widths (days) for the red-noise factor: 15, 30, 60 min.
+RED_NOISE_BIN_DAYS = (15.0 / 1440.0, 30.0 / 1440.0, 60.0 / 1440.0)
 
 #: At most this many trial frequencies (the grid is coarsened beyond; BLS
 #: takes ~30 s for 10^6 periods): full resolution up to ~95 d baseline.
@@ -56,6 +72,11 @@ class PeriodResult:
     n_nights: int
     significant: bool
     note: str = ""
+    #: Lomb–Scargle: period of the best other peak, its χ² difference to the
+    #: best one scaled by χ²_ν β² (NaN for BLS), and the red-noise factor β.
+    alias_period: float = float("nan")
+    alias_dchi2: float = float("nan")
+    red_noise_beta: float = float("nan")
     periods: np.ndarray = field(default_factory=lambda: np.array([]), repr=False)
     powers: np.ndarray = field(default_factory=lambda: np.array([]), repr=False)
     time_scale: str = "bjd_tdb"
@@ -66,9 +87,15 @@ class PeriodResult:
         return self.baseline / self.period if self.period > 0 else 0.0
 
     @property
+    def ambiguous(self) -> bool:
+        """Another peak (an alias) fits almost as well (Lomb–Scargle)."""
+        return bool(np.isfinite(self.alias_dchi2) and self.alias_dchi2 < ALIAS_DCHI2_LIMIT)
+
+    @property
     def usable(self) -> bool:
-        """Significant and at least two cycles: a period, not only a trend."""
-        return self.significant and self.cycles >= 2.0
+        """Significant, at least two cycles and not ambiguous: a period,
+        not only a trend or one of several aliases."""
+        return self.significant and self.cycles >= 2.0 and not self.ambiguous
 
 
 def period_series(sub: Table) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] | None:
@@ -110,6 +137,43 @@ def period_series(sub: Table) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] 
         e = np.full(y.shape, float(np.std(y)) or 1e-3)
     order = np.argsort(t)
     return t[order], y[order], e[order], time_scale
+
+
+def red_noise_beta(t: np.ndarray, residuals: np.ndarray,
+                   bin_days: tuple[float, ...] = RED_NOISE_BIN_DAYS) -> float:
+    """Red-noise factor β of ``residuals`` (Pont, Zucker & Queloz 2006).
+
+    For each bin width the scatter of the bin means (bins with at least 3
+    points) is compared with ``σ / sqrt(n)`` of white noise; β is the
+    largest ratio, at least 1 (1 = white noise). NaN without enough bins.
+    """
+    t = np.asarray(t, dtype=float)
+    r = np.asarray(residuals, dtype=float)
+    sigma = float(np.std(r))
+    if r.size < 10 or sigma <= 0:
+        return float("nan")
+    betas = []
+    for width in bin_days:
+        labels = np.floor((t - t[0]) / width)
+        means, counts = [], []
+        for label in np.unique(labels):
+            members = labels == label
+            if members.sum() >= 3:
+                means.append(float(r[members].mean()))
+                counts.append(int(members.sum()))
+        n_bins = len(means)
+        if n_bins > 5:
+            expected = sigma / np.sqrt(np.mean(counts)) * np.sqrt(n_bins / (n_bins - 1))
+            betas.append(float(np.std(means)) / expected)
+    return max([1.0] + betas) if betas else float("nan")
+
+
+def _best_alias(freq: np.ndarray, power: np.ndarray, i: int, baseline: float) -> int | None:
+    """Index of the highest peak outside the best peak (±1.5 / baseline)."""
+    outside = np.abs(freq - freq[i]) > 1.5 / baseline
+    if not outside.any():
+        return None
+    return int(np.argmax(np.where(outside, power, -np.inf)))
 
 
 def _frequency_grid(baseline: float, min_period: float, max_period: float, df: float):
@@ -199,13 +263,31 @@ def search_period(
         # Horne & Baliunas (1986): sigma_f = 3 sigma / (4 sqrt(N) T A)
         sigma_f = 3.0 * rms / (4.0 * np.sqrt(len(t)) * baseline * max(amplitude, 1e-12))
         period_err = sigma_f / f_best**2
+        residuals = y - ls.model(t, f_best)
+        beta = red_noise_beta(t, residuals)
+        #   'standard' power: chi2 = chi2_ref (1 - power), chi2_ref about the mean
+        weights = 1.0 / e**2
+        chi2_ref = float(np.sum(weights * (y - np.average(y, weights=weights)) ** 2))
+        chi2_nu = chi2_ref * (1.0 - float(power[i])) / max(len(t) - 3, 1)
+        j = _best_alias(freq, np.asarray(power), i, baseline)
+        alias_period = alias_dchi2 = float("nan")
+        if j is not None:
+            alias_period = float(1.0 / freq[j])
+            scale = max(chi2_nu, 1.0) * (beta if np.isfinite(beta) else 1.0) ** 2
+            alias_dchi2 = chi2_ref * float(power[i] - power[j]) / scale
         result = PeriodResult(
             method=method, period=1.0 / f_best, period_err=float(period_err), t0=t0,
             power=float(power[i]), fap=fap, sde=float("nan"), amplitude=amplitude,
             duration=float("nan"), n_points=len(t), baseline=baseline, n_nights=n_nights,
             significant=bool(fap < fap_limit), periods=periods, powers=np.asarray(power),
-            time_scale=time_scale,
+            time_scale=time_scale, alias_period=alias_period, alias_dchi2=alias_dchi2,
+            red_noise_beta=beta,
         )
+        if result.significant and np.isfinite(beta) and beta > RED_NOISE_BETA_NOTE:
+            notes.append(f"correlated noise (β = {beta:.1f}): the FAP is too small")
+        if result.significant and result.ambiguous:
+            notes.append(f"ambiguous: P = {alias_period:.5g} d fits nearly as well "
+                         f"(Δχ² = {alias_dchi2:.1f} after χ²_ν β²): fold both, more nights")
         if result.usable:
             notes.append("eclipsing binary? two similar minima give P/2: check the fold on 2P")
     else:
@@ -234,6 +316,9 @@ def search_period(
                    if abs(1.0 / result.period + k) > 1e-6]
         notes.append("daily aliases at " + ", ".join(f"{a:.4g}" for a in sorted(aliases))
                      + " d: compare the folds")
+        if n_nights == 2:
+            notes.append("two nights: which daily alias wins depends on the zero point from "
+                         "night to night; confirm with a third night")
     if result.period > 0.5 * baseline:
         notes.append(f"period > half the baseline ({baseline:.2f} d): fewer than two cycles, "
                      "not used for folding; needs more nights")
@@ -253,6 +338,8 @@ def period_summary(result: PeriodResult) -> str:
         size = f"depth {1e3 * result.amplitude:.1f} mmag, duration {24 * result.duration:.2f} h"
     if result.usable:
         verdict = "significant"
+    elif result.significant and result.ambiguous:
+        verdict = "significant variation, period ambiguous"
     elif result.significant:
         verdict = "significant variation, but fewer than two cycles: no period"
     else:
@@ -269,24 +356,29 @@ def period_results_table(rows: list[tuple[int, str, str, PeriodResult]]) -> Tabl
     """``period_search.ecsv``: one row per (source, filter, method)."""
     names = ("id", "object_name", "filter", "method", "period", "period_err", "t0", "time_scale",
              "power", "fap", "sde", "amplitude_mag", "duration_d", "n_points", "n_nights",
-             "baseline_d", "significant", "usable", "note")
+             "baseline_d", "red_noise_beta", "alias_period", "alias_dchi2", "significant",
+             "ambiguous", "usable", "note")
     data = [
         (int(sid), str(name), str(filt), r.method, r.period, r.period_err, r.t0, r.time_scale,
          r.power, r.fap, r.sde, r.amplitude, r.duration, r.n_points, r.n_nights, r.baseline,
-         r.significant, r.usable, r.note)
+         r.red_noise_beta, r.alias_period, r.alias_dchi2, r.significant, r.ambiguous,
+         r.usable, r.note)
         for sid, name, filt, r in rows
     ]
     dtypes = (np.int64, "U64", "U16", "U16", float, float, float, "U8", float, float, float,
-              float, float, np.int64, np.int64, float, bool, bool, "U300")
+              float, float, np.int64, np.int64, float, float, float, float, bool, bool, bool,
+              "U400")
     return Table(rows=data or None, names=names, dtype=dtypes)
 
 
 __all__ = [
+    "ALIAS_DCHI2_LIMIT",
     "BLS_DURATIONS",
     "PERIOD_METHODS",
     "PeriodResult",
     "period_results_table",
     "period_series",
     "period_summary",
+    "red_noise_beta",
     "search_period",
 ]

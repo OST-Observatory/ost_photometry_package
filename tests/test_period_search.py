@@ -12,6 +12,7 @@ from ost_photometry.analyze.post_processing.period_search import (
     period_results_table,
     period_series,
     period_summary,
+    red_noise_beta,
     search_period,
 )
 
@@ -56,6 +57,40 @@ def test_lomb_scargle_recovers_a_sinusoid_and_its_minimum():
     assert phase == pytest.approx(0.25, abs=0.02)
     assert "2P" in r.note
     assert r.time_scale == "bjd_tdb"
+
+
+def test_clean_multi_night_period_is_not_ambiguous():
+    t = _times(range(0, 16, 2))
+    tbl = _table(t, 0.05 * np.sin(2 * np.pi * (t - T_START) / 0.37))
+    r = search_period(tbl, "lombscargle")
+    assert r.usable and not r.ambiguous and r.alias_dchi2 > 100
+    assert r.red_noise_beta < 1.5 and "correlated noise" not in r.note
+
+
+def test_red_noise_factor():
+    rng = np.random.default_rng(3)
+    t = _times(range(4))
+    assert red_noise_beta(t, rng.normal(0.0, 0.01, t.size)) == pytest.approx(1.0, abs=0.3)
+    night = np.floor(t - T_START - 0.5)
+    trends = np.array([0.03, -0.02, 0.025, -0.03])[night.astype(int)] * (t - night - T_START - 0.72) / 0.35
+    assert red_noise_beta(t, rng.normal(0.0, 0.01, t.size) + trends) > 2.0
+
+
+def test_trends_and_two_short_nights_give_an_ambiguous_period():
+    """Two nights of 3 h with a trend each (Clear at high airmass): the FAP is
+    tiny, but other peaks fit as well once the correlated noise counts."""
+    rng = np.random.default_rng(5)
+    t = _times(range(2), per_night=180, length=0.125)
+    night = np.floor(t - T_START - 0.5).astype(int)
+    trend = np.array([0.04, -0.05])[night] * (t - T_START - night - 0.6125) / 0.125
+    signal = 0.01 * np.sin(2 * np.pi * (t - T_START) / 0.13) + trend + rng.normal(0, 0.003, t.size)
+    tbl = _table(t, signal)
+    r = search_period(tbl, "lombscargle")
+    assert r.significant and r.fap < 1e-6
+    assert r.red_noise_beta > 1.5 and "correlated noise" in r.note
+    assert r.ambiguous and not r.usable and "ambiguous" in r.note
+    assert "period ambiguous" in period_summary(r)
+    assert "third night" in r.note
 
 
 def test_bls_recovers_a_transit():
