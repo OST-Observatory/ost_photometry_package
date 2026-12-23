@@ -10,6 +10,7 @@ the most common ``OBJECT`` of the cluster, else from the coordinates.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
@@ -39,6 +40,33 @@ def normalize_name(name: object) -> str:
     if text in {"", "-", "none", "unknown", "object"}:
         return ""
     return "".join(ch for ch in text if ch.isalnum())
+
+
+def header_object_differs(frames: Table, target_id: str, target_name: str) -> tuple[str, int, int] | None:
+    """Most common ``OBJECT`` header of the lights of ``target_id`` when it
+    names another object than ``target_name`` (the archive's object):
+    ``(name, n_frames_with_it, n_lights)``, else ``None``.
+
+    The archive files frames under the main object of the field; the
+    observer's target (e.g. a faint variable next to an HD star) is in the
+    header. Coordinate-like placeholders (``J184847.05``) and ``0`` are
+    ignored.
+    """
+    if "object" not in frames.colnames or "target_id" not in frames.colnames:
+        return None
+    mask = np.asarray(frames["target_id"]).astype(str) == str(target_id)
+    if "frame_type" in frames.colnames:
+        mask &= np.asarray(frames["frame_type"]).astype(str) == "light"
+    values = [str(v).strip() for v in np.asarray(frames["object"][mask]).astype(str)]
+    counts = Counter(v for v in values
+                     if normalize_name(v) and v not in {"0", "--"}
+                     and not re.fullmatch(r"J\d{6}(\.\d+)?[+-]?\d*(\.\d+)?", v))
+    if not counts:
+        return None
+    name, n = counts.most_common(1)[0]
+    if normalize_name(name) == normalize_name(target_name):
+        return None
+    return name, int(n), int(np.count_nonzero(mask))
 
 
 def _float(value: object) -> float:

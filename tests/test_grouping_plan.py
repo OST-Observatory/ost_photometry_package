@@ -103,6 +103,38 @@ def test_assign_bias_dark_reports_missing():
     assert sets_ok(calibration_sets(frames, "dark"))
 
 
+def test_short_darks_become_the_bias_of_a_setup_without_bias():
+    from ost_photometry.reduce.grouping.darks import short_darks_as_bias
+
+    def frames(rows):
+        table = _with_types(rows)
+        table["type_note"] = np.array(["" for _ in table], dtype=str)
+        table["excluded"] = np.zeros(len(table), dtype=bool)
+        return table
+
+    rows = [_calib_row(k, "dark", JD_NIGHT1 + 0.01 * k, 0.51) for k in range(3)]
+    rows += [_calib_row(10 + k, "dark", JD_NIGHT1 + 0.1, 50.0) for k in range(3)]
+    table = frames(rows)
+    lines = short_darks_as_bias(table, 1.0)
+    kinds = dict(zip(table["frame_id"], table["frame_type"], strict=True))
+    assert [kinds[str(k)] for k in range(3)] == ["bias"] * 3
+    assert kinds["10"] == "dark" and "used as bias" in table["type_note"][0]
+    assert len(lines) == 1 and "0.51 s used as bias" in lines[0]
+    # the 50 s darks can now be scaled to 30 s lights
+    consumers = _with_types([_calib_row(20, "light", JD_NIGHT1 + 0.2, 30.0)])
+    (result,) = assign_bias_dark(consumers, table)
+    assert result.bias is not None and result.missing_exptimes == []
+
+    # only short darks: they stay darks (the flats need them); a real bias: untouched
+    only_short = frames(rows[:3])
+    assert short_darks_as_bias(only_short, 1.0) == []
+    assert set(only_short["frame_type"]) == {"dark"}
+    with_bias = frames(rows + [_calib_row(30, "bias", JD_NIGHT1, 0.0)])
+    assert short_darks_as_bias(with_bias, 1.0) == []
+    off = frames(rows)
+    assert short_darks_as_bias(off, None) == [] and set(off["frame_type"]) == {"dark"}
+
+
 def test_assign_bias_dark_uses_covering_darks_outside_the_window():
     frames = _with_types([
         _calib_row(2, "dark", JD_NIGHT1 + 3, 60.0, run="2022-03-11"),

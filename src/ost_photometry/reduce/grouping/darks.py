@@ -546,6 +546,50 @@ def assign_bias_dark(
     return assignments
 
 
+def short_darks_as_bias(frames: Table, max_exptime: float | None = 1.0) -> list[str]:
+    """Use very short darks as bias where a setup has no bias frames.
+
+    A dark of at most ``max_exptime`` seconds of a cooled camera is a bias
+    plus a negligible dark current (QHY600 at -10 C: ~0.002 e-/s). When an
+    electronic setup has no bias frames but such short darks **and** longer
+    darks, the short ones become its bias (``frame_type`` and
+    ``type_note`` updated in place), so the longer darks can be scaled to
+    the light exposure times. With only short darks they stay darks (the
+    flats need them). Manual overrides are kept; ``None`` switches this off.
+    Returns report lines.
+    """
+    if max_exptime is None or not len(frames):
+        return []
+    kinds = np.asarray(frames["frame_type"]).astype(str)
+    eids = np.asarray(frames["electronic_id"]).astype(str)
+    exptimes = np.array([_float(e) for e in frames["exptime"]], dtype=float)
+    notes = np.asarray(frames["type_note"]).astype(str)
+    usable = ~np.asarray(frames["excluded"], dtype=bool) if "excluded" in frames.colnames \
+        else np.ones(len(frames), dtype=bool)
+    new_kinds = kinds.astype(object)
+    new_notes = notes.astype(object)
+    lines = []
+    for eid in sorted(set(eids[(kinds == DARK) & usable])):
+        setup = (eids == eid) & usable
+        if np.any(setup & (kinds == BIAS)):
+            continue
+        darks = setup & (kinds == DARK)
+        short = darks & (exptimes <= float(max_exptime)) & (notes != "manual override")
+        longer = darks & (exptimes > float(max_exptime))
+        if not short.any() or not longer.any():
+            continue
+        new_kinds[short] = BIAS
+        new_notes[short] = f"dark <= {max_exptime:g} s used as bias (no bias frames of this setup)"
+        lines.append(
+            f"setup {eid}: no bias frames; {int(short.sum())} dark(s) of "
+            f"{', '.join(f'{e:g}' for e in sorted(set(exptimes[short])))} s used as bias "
+            f"(short_darks_as_bias_s = {max_exptime:g}), so the "
+            f"{', '.join(f'{e:g}' for e in sorted(set(exptimes[longer])))} s darks can be scaled")
+    frames["frame_type"] = np.array(new_kinds, dtype=str)
+    frames["type_note"] = np.array(new_notes, dtype=str)
+    return lines
+
+
 def bias_levels(frames: Table) -> dict[str, float]:
     """Median raw level of the bias frames per electronic id (from ``stat_median``)."""
     levels: dict[str, list[float]] = {}
@@ -563,6 +607,7 @@ __all__ = [
     "add_electronic_ids",
     "assign_bias_dark",
     "bias_levels",
+    "short_darks_as_bias",
     "calibration_sets",
     "dark_exptime_tolerance",
     "night_of",

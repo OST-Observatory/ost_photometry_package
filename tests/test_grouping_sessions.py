@@ -76,6 +76,20 @@ def test_assign_targets_two_targets_names_and_unknown_positions():
     assert len(summary) == 3
 
 
+def test_header_object_differs_from_the_archive_object():
+    from ost_photometry.reduce.grouping.targets import header_object_differs
+
+    rows = [_light(k, 1.0 + 0.01 * k, obj=obj, main_object_id=7, main_object_name="HD 229588",
+                   frame_type="light")
+            for k, obj in enumerate(["Gaia DR3 4504497623459700992"] * 3 + ["J184847.05", "0"])]
+    table = assign_targets(manifest_from_rows(rows))
+    tid, name = table["target_id"][0], table["target_name"][0]
+    assert name == "HD 229588"
+    assert header_object_differs(table, tid, name) == ("Gaia DR3 4504497623459700992", 3, 5)
+    same = assign_targets(manifest_from_rows([_light(1, 1.0, obj="M 57", frame_type="light")]))
+    assert header_object_differs(same, same["target_id"][0], same["target_name"][0]) is None
+
+
 def test_same_name_different_field_and_merge_rename():
     rows = [_light(1, 1.0, obj="Mosaic", pos=(10.0, 20.0)),
             _light(2, 1.1, obj="Mosaic", pos=(12.0, 20.0))]

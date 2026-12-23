@@ -44,6 +44,7 @@ from .darks import (
     bias_levels,
     dark_exptime_tolerance,
     night_of,
+    short_darks_as_bias,
 )
 from .flats import (
     CERTAIN,
@@ -73,7 +74,7 @@ from .setup_keys import (
     sensor_temperature,
     telescope_id,
 )
-from .targets import UNKNOWN_TARGET, assign_targets, target_summary
+from .targets import UNKNOWN_TARGET, assign_targets, header_object_differs, target_summary
 
 PLAN_VERSION = 1
 
@@ -122,6 +123,10 @@ class PlanSettings:
     #: temperature when none of the same temperature cover them (noted in
     #: the plan); ``"exclude_lights"`` leaves such lights out.
     unknown_temperature_policy: str = "match_any"
+    #: Setups without bias frames: darks of at most this many seconds become
+    #: the bias when longer darks exist (scaled to the light exposure times);
+    #: ``None`` = off
+    short_darks_as_bias_s: float | None = 1.0
     #: Lights are reduced only with complete calibration: darks for their
     #: exposure time and a flat of one of these categories (else blocked;
     #: release with the override ``force_units``)
@@ -379,6 +384,7 @@ def build_calibration_plan(
                 + ", ".join(f"{text} ({n})" for text, n in per_setting.items())
                 + " (calibration_groups.ecsv, column assumed_settings)")
     report.extend(frames.meta.get("readout_mode_notes", []))
+    report.extend(short_darks_as_bias(frames, settings.short_darks_as_bias_s))
     frames["camera"] = np.array([camera_id(dict(zip(frames.colnames, r, strict=True)))
                                  for r in frames], dtype=str)
     roles = np.asarray(frames["role"]).astype(str)
@@ -895,6 +901,13 @@ def _summary_lines(plan: CalibrationPlan, *, compact: bool = False) -> list[str]
             lines.append(f"  {row['target_id']} {row['target_name']}: {row['n_frames']} frames "
                          f"({n_ok} reduced), {row['exposure_s'] / 60:.0f} min "
                          f"[{row['frames']}]{flag}")
+            other = header_object_differs(plan.frames, str(row["target_id"]),
+                                          str(row["target_name"]))
+            if other is not None:
+                name, n_named, n_lights = other
+                lines.append(f"     OBJECT header of {n_named} of {n_lights} lights: {name} "
+                             "(the observer's target? give its name / coordinates in the "
+                             "light-curve step)")
     n_unknown_type = int(np.count_nonzero(np.asarray(plan.frames["frame_type"]) == UNKNOWN))
     if n_unknown_type:
         lines.append(f"{n_unknown_type} frame(s) of unknown type were ignored.")
