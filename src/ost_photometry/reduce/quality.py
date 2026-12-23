@@ -40,6 +40,7 @@ from ..fwhm import (
     select_sources_for_fwhm_fit,
     source_positions_from_table,
 )
+from ..image import header_jd_start_mid
 from .frame_selection import (
     GLOBAL_REFERENCE_KEY,
     FrameSelection,
@@ -164,7 +165,11 @@ def measure_frame_quality(
     row["filter"] = str(header.get("FILTER", ""))
     row["imagetyp"] = str(header.get("IMAGETYP", ""))
     row["date_obs"] = str(header.get("DATE-OBS", ""))
-    row["jd"] = _header_float(header, "JD")
+    try:
+        #   JD (MaxIm) or DATE-OBS (N.I.N.A. writes no JD)
+        row["jd"] = header_jd_start_mid(header)[0]
+    except (ValueError, TypeError):
+        row["jd"] = float("nan")
     row["exptime"] = _header_float(header, "EXPTIME")
     row["airmass"] = _header_float(header, "AIRMASS")
 

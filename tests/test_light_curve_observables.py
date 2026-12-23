@@ -246,6 +246,23 @@ def test_observation_reads_transit_durations():
     assert obs.objects_of_interest[1].transit_duration is None
 
 
+
+def test_observation_without_position_says_how_to_fix(monkeypatch):
+    import pytest
+    from astropy.coordinates import name_resolve
+
+    from ost_photometry.analyze import observation as observation_module
+
+    def fail(name):
+        raise name_resolve.NameResolveError(f"Could not resolve {name!r} (Simbad: down)")
+
+    monkeypatch.setattr(observation_module, "resolve_name", fail)
+    with pytest.raises(ValueError, match="ra_object / dec_object"):
+        observation_module.Observation(object_names=["Gaia DR3 1"])
+    with pytest.raises(ValueError, match="resolve_names=True"):
+        observation_module.Observation(object_names=["x"], resolve_names=False)
+
+
 def _check_star_table() -> Table:
     rng = np.random.default_rng(5)
     n = 30

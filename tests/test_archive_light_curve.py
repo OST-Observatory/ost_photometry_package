@@ -67,6 +67,22 @@ def test_frame_selection_per_filter(tmp_path):
     assert list(selected) == ["Halpha"] and left_out == {"I": "no frames of this filter"}
 
 
+def test_clear_only_is_taken_with_a_note(tmp_path):
+    rows = [(f"c{k:02d}.fit", "Clear", "qhy600m", 2459000.6 + 0.01 * k, True, "ok", False)
+            for k in range(12)]
+    rows += [(f"h{k:02d}.fit", "Halpha", "qhy600m", 2459000.7, True, "ok", False) for k in range(12)]
+    target_dir = _target(tmp_path, rows)
+    series, left_out = prepare_light_curve_series(target_dir, tmp_path / "frames", min_frames=5)
+    assert [s.filter for s in series] == ["Clear"] and len(series[0].files) == 12
+    assert "Clear" not in left_out and "narrow band" in left_out["Halpha"]  # not unfiltered
+    assert any("relative flux" in line for line in series_lines(series, left_out))
+    # with a broadband filter, Clear stays out unless named
+    rows += [(f"v{k:02d}.fit", "V", "qhy600m", 2459000.6, True, "ok", False) for k in range(12)]
+    target_dir = _target(tmp_path / "b", rows)
+    series, left_out = prepare_light_curve_series(target_dir, tmp_path / "b" / "frames", min_frames=5)
+    assert [s.filter for s in series] == ["V"] and "Clear" in left_out
+
+
 def test_series_links_summary_and_rerun(tmp_path):
     target_dir = _target(tmp_path, _rows())
     series_dir = tmp_path / "light_curve" / "frames"

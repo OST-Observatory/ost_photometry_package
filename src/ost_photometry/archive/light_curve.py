@@ -34,6 +34,13 @@ DEFAULT_SKIP_FILTERS: tuple[str, ...] = (
 )
 
 
+def is_unfiltered(name: str) -> bool:
+    """Clear / luminance / no filter: broadband without a catalog band."""
+    from ..analyze.post_processing.magnitude_systems import UNCALIBRATED_BROADBAND_ALIASES
+
+    return str(name).strip().lower() in UNCALIBRATED_BROADBAND_ALIASES
+
+
 @dataclass
 class FilterSeries:
     """The frames of one filter that enter the light curve."""
@@ -92,7 +99,8 @@ def select_series_frames(
     frames are only registered with ``align_rejected``), and its camera is
     wanted. Filters in ``skip_filters`` are left out unless named in
     ``filters``; filters with fewer than ``min_frames`` frames are left
-    out. Returns the row indices per filter and the reason per left-out
+    out. Without ``filters`` and without any other usable filter, the
+    unfiltered frames (Clear / L, :func:`is_unfiltered`) are taken. Returns the row indices per filter and the reason per left-out
     filter.
     """
     aligned_dir = Path(aligned_dir)
@@ -128,6 +136,15 @@ def select_series_frames(
             left_out[name] = f"{idx.size} usable frame(s) < min_frames = {min_frames}"
             continue
         selected[name] = idx
+    #   Only unfiltered frames (Clear / L): take them rather than nothing
+    if wanted is None and not selected:
+        for name in sorted(left_out, key=_filter_key):
+            if not is_unfiltered(name):
+                continue
+            idx = np.flatnonzero(ok & (filt == name))
+            if idx.size >= max(1, int(min_frames)):
+                selected[name] = idx
+                del left_out[name]
     for name in wanted or []:
         if name not in selected and name not in left_out:
             left_out[name] = "no frames of this filter"
@@ -235,6 +252,9 @@ def series_lines(series: Sequence[FilterSeries], left_out: dict[str, str]) -> li
             span = f", {first} .. {last}"
         cams = ", ".join(f"{c or '?'} {k}" for c, k in s.cameras.items())
         lines.append(f"{s.filter}: {len(s.files)} frames in {s.n_nights} night(s){span} ({cams})")
+        if is_unfiltered(s.filter):
+            lines.append(f"{s.filter}: unfiltered, no catalog zero point: the light curve is "
+                         "relative flux (differential to the ensemble)")
     for name, reason in left_out.items():
         lines.append(f"{name}: left out, {reason}")
     return lines
@@ -244,6 +264,7 @@ __all__ = [
     "DEFAULT_SKIP_FILTERS",
     "FILTER_ORDER",
     "FilterSeries",
+    "is_unfiltered",
     "list_targets",
     "night_of",
     "prepare_light_curve_series",

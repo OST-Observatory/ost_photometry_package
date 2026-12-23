@@ -39,7 +39,7 @@ def _write_light(
     data: np.ndarray,
     *,
     filt: str = "V",
-    jd: float = 2460000.0,
+    jd: float | None = 2460000.0,
     with_geometry: bool = True,
 ) -> None:
     from astropy.nddata import CCDData
@@ -47,7 +47,8 @@ def _write_light(
     ccd = CCDData(data.astype(np.float32), unit="electron/s")
     ccd.meta["IMAGETYP"] = "LIGHT"
     ccd.meta["FILTER"] = filt
-    ccd.meta["JD"] = jd
+    if jd is not None:
+        ccd.meta["JD"] = jd
     ccd.meta["EXPTIME"] = 60.0
     ccd.meta["DATE-OBS"] = "2024-01-01T00:00:00"
     ccd.meta["AIRMASS"] = 1.2
@@ -91,6 +92,16 @@ def test_measure_frame_quality_on_synthetic_field(star_frame):
     assert 0.5 < row["background_rms"] < 2.0
     assert row["fwhm_source"] in {"finder_column", "psf_fit"}
     assert np.isnan(row["masked_fraction"])  # no mask stored
+
+
+def test_jd_from_date_obs_without_jd_keyword(tmp_path):
+    """N.I.N.A. writes DATE-OBS but no JD: the JD comes from DATE-OBS."""
+    quality = _quality()
+    rng = np.random.default_rng(4)
+    path = tmp_path / "nina.fit"
+    _write_light(path, rng.normal(100.0, 1.0, (60, 60)), jd=None, with_geometry=False)
+    row = quality.measure_frame_quality(path)
+    assert row["jd"] == pytest.approx(2460310.5)  # 2024-01-01T00:00:00
 
 
 def test_noise_only_frame_reports_no_stars(tmp_path):

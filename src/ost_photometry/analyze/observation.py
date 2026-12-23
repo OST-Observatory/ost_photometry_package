@@ -98,12 +98,17 @@ class Observation:
                         pm_ra, pm_de, _plx = query_simbad_astrometry(name)
                         ooi.pm_ra_cosdec, ooi.pm_dec = pm_ra, pm_de
                     except name_resolve.NameResolveError as err:
-                        terminal_output.print_to_terminal(
-                            f"No position for {name}: {err}", style_name="WARNING"
-                        )
-                        ooi = ObjectOfInterest(None, None, None, None, name)
+                        raise ValueError(
+                            f"No position for {name!r}: {err}. Give the coordinates "
+                            "of the object (ra_objects / dec_objects; in the scripts "
+                            "ra_object / dec_object, e.g. from VSX or the OBJCTRA / "
+                            "OBJCTDEC header of the frames)."
+                        ) from err
                 else:
-                    ooi = ObjectOfInterest(None, None, None, None, name)
+                    raise ValueError(
+                        f"No coordinates for {name!r}: give ra_objects / dec_objects "
+                        "or let the name be resolved (resolve_names=True)."
+                    )
                 if add_periods:
                     ooi.period = periods[i]
                     ooi.transit_time = transit_times[i]
