@@ -13,6 +13,18 @@ section of this file.
 
 ### Added
 
+- **Aperture correction across the field** (`aperture_correction_surface`,
+  default on): per frame the ratio of the flux at the annulus inner radius
+  to the measured flux of the bright isolated stars is fitted as a surface
+  in (x, y) and applied per source (`aperture_correction_position`, its
+  error in `flux_err`). The PSF changes across the sensor (8–17 % in FWHM
+  on the OST QHY600); with a 1-FWHM aperture the brightest constant stars
+  of HAT-P-20 scattered 1.4–1.7 × their errors with a gradient of 0.04 mag
+  over half the field, and most of the step at the meridian flip came
+  from it, not from the flat. Diagnostic plot
+  `diagnostics/extraction/aperture/aperture_correction_surface_<filter>_<image>`
+  (surface over the frame with the measured stars, measured vs fitted).
+
 - **Forced photometry of the objects of interest** (`forced_photometry_ooi`,
   default on): an object the finder misses on a frame is measured at its
   known position (APER; PSF with the position fixed on the residual

@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from astropy.visualization import ImageNormalize, ZScaleInterval, simple_norm
 from matplotlib import rcParams
+from matplotlib.lines import Line2D
 from photutils.aperture import CircularAnnulus, CircularAperture
 from photutils.psf import EPSFStars, ImagePSF
 
@@ -126,6 +127,94 @@ def plot_apertures(
     )
 
     plt.close()
+
+
+def plot_aperture_correction_surface(
+        output_dir: str, surface: dict, filename_string: str, *,
+        title: str = "", file_type: str = "pdf") -> str | None:
+    """``aperture/aperture_correction_surface_<filename_string>``.
+
+    How the aperture correction varies across the frame (the PSF does).
+    Left: the fitted correction (mmag, level of the frame removed; positive:
+    the star is brightened, more of its light falls outside the aperture)
+    over the frame, contours, and the bright isolated stars it was fitted
+    to, coloured by their own measured value on the same scale (grey
+    crosses: clipped). Right: measured against fitted per star, 1 : 1 line;
+    the robust star scatter before / after the surface in the title.
+    """
+    from ..photometry_quality import surface_offset
+
+    if surface is None or surface.get("order", -1) < 0:
+        return None
+    checks.check_output_directories(output_dir, os.path.join(output_dir, "aperture"))
+    ny, nx = surface["shape"]
+    gx = np.linspace(0.0, nx - 1.0, 160)
+    gy = np.linspace(0.0, ny - 1.0, max(int(160 * ny / max(nx, 1)), 40))
+    gxx, gyy = np.meshgrid(gx, gy)
+    grid, _ = surface_offset(surface, gxx, gyy)
+    grid = 1e3 * grid
+    xs = np.asarray(surface["fit_x"], dtype=float)
+    ys = np.asarray(surface["fit_y"], dtype=float)
+    measured = 1e3 * np.asarray(surface["fit_q"], dtype=float)
+    used = np.asarray(surface["fit_used"], dtype=bool)
+    fitted, _ = surface_offset(surface, xs, ys)
+    fitted = 1e3 * fitted
+    #   symmetric diverging scale about 0 (the frame's level)
+    limit = max(float(np.nanmax(np.abs(grid))),
+                float(np.nanpercentile(np.abs(measured[used]), 95)) if used.any() else 0.0, 1.0)
+
+    fig, (ax_map, ax_cmp) = plt.subplots(
+        1, 2, figsize=(14.0, 6.0), gridspec_kw={"width_ratios": [1.35, 1.0]})
+    image = ax_map.pcolormesh(gx, gy, grid, cmap="RdBu_r", vmin=-limit, vmax=limit,
+                              shading="auto")
+    levels = np.linspace(-limit, limit, 11)
+    ax_map.contour(gx, gy, grid, levels=levels, colors="0.3", linewidths=0.6)
+    ax_map.scatter(xs[used], ys[used], c=measured[used], cmap="RdBu_r", vmin=-limit,
+                   vmax=limit, s=36, edgecolors="black", linewidths=0.6)
+    handles = [Line2D([], [], marker="o", linestyle="none", markerfacecolor="white",
+                      markeredgecolor="black", label="stars of the fit (colour: measured)")]
+    if np.any(~used):
+        ax_map.scatter(xs[~used], ys[~used], marker="x", color="0.5", s=30)
+        handles.append(Line2D([], [], marker="x", linestyle="none", color="0.5", label="clipped"))
+    fig.colorbar(image, ax=ax_map,
+                 label="aperture correction relative to the frame [mmag]\n"
+                       "(positive: more light outside the aperture, star brightened)")
+    ax_map.set_xlim(0, nx - 1)
+    ax_map.set_ylim(0, ny - 1)
+    ax_map.set_aspect("equal")
+    ax_map.set_xlabel("x [pixel]")
+    ax_map.set_ylabel("y [pixel]")
+    ax_map.legend(handles=handles, fontsize=8, loc="upper right", framealpha=0.9)
+    kind = "quadratic" if surface["order"] == 2 else "linear"
+    ax_map.set_title(f"fitted surface ({kind}, {surface['n']} stars): "
+                     f"{float(np.ptp(grid)):.0f} mmag across the frame", fontsize=10)
+
+    ax_cmp.scatter(fitted[used], measured[used], s=16, color="tab:blue",
+                   label="stars of the fit")
+    if np.any(~used):
+        ax_cmp.scatter(fitted[~used], measured[~used], marker="x", s=24, color="0.5",
+                       label="clipped")
+    span = 1.1 * max(float(np.nanmax(np.abs(fitted))) if fitted.size else 1.0,
+                     float(np.nanpercentile(np.abs(measured), 98)) if measured.size else 1.0,
+                     1.0)
+    ax_cmp.plot([-span, span], [-span, span], color="tab:red", linewidth=1.0, label="1 : 1")
+    ax_cmp.set_xlim(-span, span)
+    ax_cmp.set_ylim(-span, span)
+    ax_cmp.set_aspect("equal")
+    ax_cmp.set_xlabel("fitted at the star [mmag]")
+    ax_cmp.set_ylabel("measured: 2.5 log(F(r_in) / F_aperture) − level [mmag]")
+    ax_cmp.legend(fontsize=8, loc="upper left", framealpha=0.9)
+    ax_cmp.set_title(f"star scatter {1e3 * surface['rms_before']:.1f} → "
+                     f"{1e3 * surface['rms_after']:.1f} mmag about the surface", fontsize=10)
+    for ax in (ax_map, ax_cmp):
+        ax.grid(True, color="lightgray", linestyle="--")
+    fig.suptitle(title or "Aperture correction across the field", fontsize=11)
+    fig.tight_layout()
+    path = os.path.join(output_dir, "aperture",
+                        f"aperture_correction_surface_{filename_string}.{file_type}")
+    fig.savefig(path, bbox_inches="tight", format=file_type)
+    plt.close(fig)
+    return path
 
 
 def plot_cutouts(output_dir: str, stars: EPSFStars, identifier: str,

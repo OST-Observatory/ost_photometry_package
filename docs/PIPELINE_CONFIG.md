@@ -117,7 +117,10 @@ every frame and every stack measures the same fraction of its stars, also
 when the seeing changes or a stack is much broader than its frames (a fixed
 4″ aperture held less than half the flux of the 12 px FWHM NGC 7789 stack).
 The aperture correction (see `aperture_correction` in DIAGNOSTICS) brings
-all images to a common flux scale. The limiting magnitude uses the same
+all images to a common flux scale; `aperture_correction_surface` (default
+`True`) adds its variation across the field, because the PSF changes
+across the sensor and a 1-FWHM aperture loses a position-dependent part of
+the light (see UNCERTAINTIES, "Aperture correction across the field"). The limiting magnitude uses the same
 aperture unless `aperture_radius` is set (then in `radii_unit`).
 
 **Poor seeing in crowded fields:** `poor_seeing_radius_aperture` (in

@@ -68,6 +68,22 @@ Extraction **aperture** maps (`diagnostics/extraction/aperture/`) show only
 stars that remain after the edge cut (outer annulus must fit on the chip) and
 the positive-flux cut — the same set as the extraction starmap.
 
+**Aperture correction across the field**
+(`diagnostics/extraction/aperture/aperture_correction_surface_<filter>_<image>`,
+reference image; every image with `plots_for_all_images`; APER and PSF):
+how much more or less light than average a star loses outside the aperture,
+because the PSF changes across the sensor (see UNCERTAINTIES, "Aperture
+correction across the field"). Left: the fitted surface in mmag (red:
+more light outside the aperture, the star is brightened; blue: less),
+contours, and the bright isolated stars it was fitted to, coloured by their
+own measured value on the same scale (grey crosses: clipped). Right:
+measured against fitted per star with the 1 : 1 line, star scatter before
+and after the surface. A range of a few mmag is harmless; tens of mmag
+(HAT-P-20 with a 1-FWHM aperture: ~90 mmag) mean the uncorrected
+magnitudes would carry a gradient across the field that changes with the
+seeing. Per-source values: `aperture_correction_position` and
+`aperture_correction_position_err` in the photometry tables.
+
 In **multi-image** extraction, frames that fail ePSF construction (too few
 stars after NaN/border cuts, empty photometry) are skipped rather than aborting
 the night. Look for `Skipping image …` / `Skipped N … image(s)` in the

@@ -336,6 +336,161 @@ def aperture_correction(
     return value, float(error), int(ratio.size)
 
 
+#: Stars needed for a linear / quadratic aperture-correction surface.
+SURFACE_MIN_STARS_LINEAR = 10
+SURFACE_MIN_STARS_QUADRATIC = 30
+
+
+def _surface_basis(u: np.ndarray, v: np.ndarray, order: int) -> np.ndarray:
+    columns = [np.ones_like(u)]
+    if order >= 1:
+        columns += [u, v]
+    if order >= 2:
+        columns += [u * u, u * v, v * v]
+    return np.column_stack(columns)
+
+
+def surface_offset(
+    surface: dict, x: np.ndarray, y: np.ndarray, *, cov: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Offset (mag, level removed) of a fitted :func:`aperture_correction_surface`
+    at pixel positions, clamped to the box of the fitted stars; with
+    ``cov`` also its prediction error (else zeros)."""
+    ny, nx = surface["shape"]
+    scale = 0.5 * max(nx, ny)
+    u = (np.asarray(x, dtype=float) - 0.5 * nx) / scale
+    v = (np.asarray(y, dtype=float) - 0.5 * ny) / scale
+    u0, u1, v0, v1 = surface["box"]
+    u = np.clip(np.where(np.isfinite(u), u, 0.0), u0, u1)
+    v = np.clip(np.where(np.isfinite(v), v, 0.0), v0, v1)
+    basis = _surface_basis(u.ravel(), v.ravel(), surface["order"])
+    offset = (basis @ surface["coef"] - surface["level"]).reshape(u.shape)
+    if cov is None:
+        return offset, np.zeros(u.shape)
+    err = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", basis, cov, basis), 0.0))
+    return offset, err.reshape(u.shape)
+
+
+def aperture_correction_surface(
+    data: np.ndarray,
+    sigma_map: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    flux_measured: np.ndarray,
+    flux_err: np.ndarray,
+    r_large: float,
+    r_in: float,
+    r_out: float,
+    *,
+    usable: np.ndarray | None = None,
+    isolation_radius: float | None = None,
+    mask: np.ndarray | None = None,
+    source_mask: np.ndarray | None = None,
+    min_snr: float = 50.0,
+    clip_sigma: float = 3.0,
+) -> dict:
+    """Position dependence of the aperture correction across one frame.
+
+    The PSF changes across the field (focus, coma, tilt): a small aperture
+    then loses a fraction of the light that depends on the position and,
+    with the seeing, on the frame; the meridian flip turns the pattern
+    with the field. For the stars of :func:`aperture_correction`,
+    ``q = 2.5 log10(F(r_large) / F_measured)`` is fitted as a surface in
+    the scaled position (linear from :data:`SURFACE_MIN_STARS_LINEAR`
+    stars, quadratic from :data:`SURFACE_MIN_STARS_QUADRATIC`), weighted,
+    with iterative ``clip_sigma`` clipping, and shifted so that its median
+    over the fitted stars is 0 (the level stays with the global
+    correction). Positions are clamped to the box of the fitted stars (no
+    extrapolation).
+
+    Keys: ``offset`` (mag per source, to subtract: brighter where more
+    light falls outside the aperture), ``offset_err`` (prediction error,
+    mag), ``order`` (−1: no surface), ``n``, ``rms_before`` /
+    ``rms_after`` (robust scatter of q about its median / the surface);
+    for the diagnostic plot (:func:`surface_offset`): ``fit_x``,
+    ``fit_y``, ``fit_q`` (q of the candidate stars minus the level),
+    ``fit_used`` (not clipped), ``coef``, ``level``, ``shape``, ``box``.
+    """
+    from scipy.spatial import cKDTree
+
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n_src = x.size
+    out = {"offset": np.zeros(n_src), "offset_err": np.zeros(n_src), "order": -1, "n": 0,
+           "rms_before": float("nan"), "rms_after": float("nan")}
+    flux = np.asarray(flux_measured, dtype=float)
+    err = np.asarray(flux_err, dtype=float)
+    ok = np.isfinite(flux) & np.isfinite(err) & (err > 0) & (flux / err > min_snr)
+    ok &= np.isfinite(x) & np.isfinite(y)
+    if usable is not None:
+        ok &= np.asarray(usable, dtype=bool)
+    if isolation_radius is not None and n_src > 1:
+        dist, _ = cKDTree(np.column_stack([x, y])).query(np.column_stack([x, y]), k=2)
+        ok &= dist[:, 1] > float(isolation_radius)
+    idx = np.flatnonzero(ok)
+    if idx.size < SURFACE_MIN_STARS_LINEAR:
+        out["n"] = int(idx.size)
+        return out
+    pos = np.column_stack([x[idx], y[idx]])
+    phot = aperture_photometry(data, CircularAperture(pos, r_large), error=sigma_map, mask=mask)
+    sky = annulus_sky(data, sigma_map, CircularAnnulus(pos, r_in, r_out), mask=mask,
+                      source_mask=source_mask)
+    area = np.pi * r_large**2
+    big = np.asarray(phot["aperture_sum"], dtype=float) - sky["sky"] * area
+    big_err = np.hypot(np.asarray(phot["aperture_sum_err"], dtype=float),
+                       area * np.asarray(sky["sigma_map"], dtype=float)
+                       / np.sqrt(np.maximum(np.asarray(sky["n_sky"], dtype=float), 1.0)))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = 2.5 * np.log10(big / flux[idx])
+        q_err = 2.5 / math.log(10.0) * np.hypot(big_err / big, err[idx] / flux[idx])
+    good = np.isfinite(q) & np.isfinite(q_err) & (q_err > 0)
+    idx, q, q_err = idx[good], q[good], q_err[good]
+    if idx.size < SURFACE_MIN_STARS_LINEAR:
+        out["n"] = int(idx.size)
+        return out
+    ny, nx = np.shape(data)
+    scale = 0.5 * max(nx, ny)
+
+    def _uv(xx, yy):
+        return (np.asarray(xx) - 0.5 * nx) / scale, (np.asarray(yy) - 0.5 * ny) / scale
+
+    u, v = _uv(x[idx], y[idx])
+    order = 2 if idx.size >= SURFACE_MIN_STARS_QUADRATIC else 1
+    keep = np.ones(idx.size, dtype=bool)
+    s2 = 0.0
+    coef = None
+    for _ in range(6):
+        a = _surface_basis(u[keep], v[keep], order)
+        w = 1.0 / (q_err[keep] ** 2 + s2)
+        aw = a * np.sqrt(w)[:, None]
+        coef, *_ = np.linalg.lstsq(aw, q[keep] * np.sqrt(w), rcond=None)
+        resid = q - _surface_basis(u, v, order) @ coef
+        scale_r = 1.4826 * float(np.median(np.abs(resid[keep])))
+        #   intrinsic star-to-star scatter about the surface, beyond the errors
+        s2 = max(0.0, scale_r**2 - float(np.median(q_err[keep] ** 2)))
+        new_keep = np.abs(resid) <= clip_sigma * max(scale_r, 1e-6)
+        if np.array_equal(new_keep, keep) or new_keep.sum() < SURFACE_MIN_STARS_LINEAR:
+            break
+        keep = new_keep
+    a = _surface_basis(u[keep], v[keep], order)
+    resid = q[keep] - a @ coef
+    w = 1.0 / (q_err[keep] ** 2 + s2)
+    dof = max(int(keep.sum()) - a.shape[1], 1)
+    chi2_nu = float(np.sum(w * resid**2)) / dof
+    cov = np.linalg.pinv((a * w[:, None]).T @ a) * max(chi2_nu, 1.0)
+    level = float(np.median(a @ coef))
+    box = (float(u[keep].min()), float(u[keep].max()), float(v[keep].min()), float(v[keep].max()))
+    out.update({"coef": coef, "level": level, "shape": (int(ny), int(nx)), "box": box,
+                "fit_x": x[idx], "fit_y": y[idx], "fit_q": q - level, "fit_used": keep})
+    out["order"] = order
+    #   evaluate at every source, clamped to the box of the fitted stars
+    out["offset"], out["offset_err"] = surface_offset(out, x, y, cov=cov)
+    out["n"] = int(keep.sum())
+    out["rms_before"] = 1.4826 * float(np.median(np.abs(q[keep] - np.median(q[keep]))))
+    out["rms_after"] = 1.4826 * float(np.median(np.abs(resid)))
+    return out
+
+
 #: Growth-curve radii (FWHM) and sky ring (FWHM) of the total-flux correction.
 GROWTH_RADII_FWHM = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0)
 GROWTH_SKY_RING_FWHM = (7.0, 10.0)
@@ -551,6 +706,8 @@ __all__ = [
     "moffat_star_model",
     "neighbour_flux_fraction",
     "aperture_correction",
+    "aperture_correction_surface",
+    "surface_offset",
     "aperture_flux_errors",
     "background_noise",
     "confusion_bias",

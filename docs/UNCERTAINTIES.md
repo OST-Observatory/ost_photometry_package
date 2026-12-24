@@ -255,6 +255,23 @@ Stack headers:
     β = 2–3.
   - Per-image calibration absorbs this change; per-night and ensemble
     calibrations would see it as variability.
+- **Aperture correction across the field** (`aperture_correction_surface`,
+  default on): the PSF changes across the sensor (focus, coma, tilt; OST
+  CDK20 + QHY600: 8–17 % in FWHM over half the frame), so a small aperture
+  loses a fraction of the light that depends on the position. Per frame
+  `q = 2.5 log10(F(r_in) / F_aperture)` of the same bright isolated stars
+  is fitted as a surface in (x, y) (quadratic from 30 stars, linear from
+  10, weighted, 3σ clipping, intrinsic scatter about the surface), median 0
+  (the level stays with the global correction), not extrapolated beyond
+  the box of the fitted stars. Per source: `aperture_correction_position`
+  (mag, subtracted) and its prediction error
+  `aperture_correction_position_err` (added to `flux_err`).
+  - *Why:* the pattern is fixed to the sensor and the seeing changes its
+    size from frame to frame: one zero point per frame cannot take it. On
+    HAT-P-20 (1-FWHM aperture) the brightest constant stars scattered 1.4–
+    1.7 × `err_cal_rand ⊕ σ_ZP,phot` with a gradient of 0.04 mag over half
+    the field; the meridian flip turns the pattern with the field (steps
+    of ~30 mmag that looked like a flat error).
 - **Neighbour light:** `neighbour_flux_fraction` is the light of the
   detected neighbours inside the measurement radius (Moffat with the image
   FWHM and the β of the growth curve) as a fraction of the star's flux;

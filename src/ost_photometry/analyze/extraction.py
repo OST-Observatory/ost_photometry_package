@@ -4,6 +4,7 @@ Photometry extraction: main_extract, extract_multiprocessing, and helpers.
 Extracted from analyze.py for modular reuse.
 """
 
+import math
 import os
 from collections import Counter
 
@@ -79,6 +80,9 @@ from .photometry_quality import (
     saturated_sources,
     source_disk_mask,
     total_flux_correction,
+)
+from .photometry_quality import (
+    aperture_correction_surface as aperture_correction_surface_fit,
 )
 from .utils.epsf_selection import n_epsf_stars_to_select
 
@@ -268,6 +272,7 @@ def _extraction_quality(
     radii_pix: tuple[float, float, float],
     *,
     saturation_fraction: float = 0.9,
+    aperture_correction_surface: bool = True,
     terminal_logger: terminal_output.TerminalLog | None = None,
 ) -> None:
     """Saturation flags and the per-image aperture correction.
@@ -277,6 +282,12 @@ def _extraction_quality(
     is looked for. The aperture correction scales ``flux_fit`` /
     ``flux_err`` to the flux inside the annulus inner radius, measured on
     bright, isolated, unsaturated, unmasked stars of this image.
+
+    ``aperture_correction_surface``: on top, its position dependence
+    (:func:`~ost_photometry.analyze.photometry_quality.aperture_correction_surface`,
+    the PSF changes across the field) per source; columns
+    ``aperture_correction_position`` (mag, subtracted) and
+    ``aperture_correction_position_err`` (added to ``flux_err``).
     """
     phot = image.photometry
     x = np.asarray(phot["x_fit"], dtype=float)
@@ -351,6 +362,14 @@ def _extraction_quality(
                 f"correction to r = {r_in:.1f} px only (not to the total flux).",
                 "WARNING",
             )
+    surface = None
+    if aperture_correction_surface:
+        surface = aperture_correction_surface_fit(
+            data, sigma, x, y, flux, err,
+            r_large=r_in, r_in=r_in, r_out=r_out,
+            usable=usable, isolation_radius=r_out + r_meas,
+            mask=coverage_mask, source_mask=source_mask,
+        )
     if np.isfinite(value):
         phot["flux_fit"] = phot["flux_fit"] * value
         phot["flux_err"] = phot["flux_err"] * value
@@ -360,6 +379,30 @@ def _extraction_quality(
             f"Aperture correction: only {n_used} suitable stars; not applied.",
             "WARNING",
         )
+    position = np.zeros(len(phot))
+    position_err = np.zeros(len(phot))
+    if surface is not None and surface["order"] >= 0:
+        position = np.asarray(surface["offset"], dtype=float)
+        position_err = np.asarray(surface["offset_err"], dtype=float)
+        factor = 10.0 ** (0.4 * position)
+        flux_now = np.asarray(getattr(phot["flux_fit"], "value", phot["flux_fit"]), dtype=float)
+        err_now = np.asarray(getattr(phot["flux_err"], "value", phot["flux_err"]), dtype=float)
+        new_err = np.hypot(err_now * factor, flux_now * factor * position_err * math.log(10.0) / 2.5)
+        #   as ratios: the columns may carry a unit
+        ratio = np.where(err_now > 0, new_err / np.where(err_now > 0, err_now, 1.0), factor)
+        phot["flux_fit"] = phot["flux_fit"] * factor
+        phot["flux_err"] = phot["flux_err"] * ratio
+        _log(
+            f"Aperture correction across the field ({'quadratic' if surface['order'] == 2 else 'linear'}, "
+            f"{surface['n']} stars): {1000 * float(np.ptp(position)):.1f} mmag range, star scatter "
+            f"{1000 * surface['rms_before']:.1f} -> {1000 * surface['rms_after']:.1f} mmag"
+        )
+    elif surface is not None:
+        _log(f"Aperture correction across the field: only {surface['n']} suitable stars; not applied.")
+    phot["aperture_correction_position"] = position
+    phot["aperture_correction_position_err"] = position_err
+    #   for the diagnostic plot (main_extract)
+    image.aperture_surface = surface
     phot["aperture_correction"] = np.full(len(phot), value)
     phot["aperture_correction_err"] = np.full(len(phot), error)
     phot["aperture_correction_total"] = np.full(len(phot), target == "total flux")
@@ -2435,6 +2478,7 @@ def extract_multiprocessing(
     fwhm_estimate_min: float = 2.0,
     fwhm_estimate_max: float = 15.0,
     saturation_fraction: float = 0.9,
+    aperture_correction_surface: bool = True,
     forced_coordinates=None,
     forced_radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
 ) -> None:
@@ -2501,6 +2545,7 @@ def extract_multiprocessing(
                 "fwhm_estimate_min": fwhm_estimate_min,
                 "fwhm_estimate_max": fwhm_estimate_max,
                 "saturation_fraction": saturation_fraction,
+                "aperture_correction_surface": aperture_correction_surface,
                 "forced_coordinates": forced_coordinates,
                 "forced_radius_fwhm": forced_radius_fwhm,
             },
@@ -2589,6 +2634,7 @@ def main_extract(
     fwhm_estimate_min: float = 2.0,
     fwhm_estimate_max: float = 15.0,
     saturation_fraction: float = 0.9,
+    aperture_correction_surface: bool = True,
     forced_coordinates=None,
     forced_radius_fwhm: float = FORCED_MATCH_RADIUS_FWHM,
 ) -> None | tuple[int, Table | None]:
@@ -2849,8 +2895,23 @@ def main_extract(
             image,
             radii_pix,
             saturation_fraction=saturation_fraction,
+            aperture_correction_surface=aperture_correction_surface,
             terminal_logger=terminal_logger,
         )
+        surface = getattr(image, "aperture_surface", None)
+        if (surface is not None and surface.get("order", -1) >= 0
+                and (plots_for_all_images or image.image_id == id_reference_image)):
+            fwhm_text = f", FWHM {float(image.fwhm):.2f} px" if getattr(image, "fwhm", None) else ""
+            start_plot_process(
+                plots.plot_aperture_correction_surface,
+                (_extraction_qc_dir(image, gallery=False), surface,
+                 f"{image.filter_}_{image.image_id}"),
+                {
+                    "file_type": file_type_plots,
+                    "title": (f"Aperture correction across the field — {image.filter_}, "
+                              f"image {image.image_id} ({image.filename}){fwhm_text}"),
+                },
+            )
 
         flux = np.asarray(
             getattr(image.photometry["flux_fit"], "value", image.photometry["flux_fit"]),

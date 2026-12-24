@@ -256,6 +256,11 @@ class ExtractionConfig:
     #: reaches this fraction of ``SATLEVEL`` (non-linearity starts below
     #: full well); saturated stars are no calibrators or ensemble members.
     saturation_fraction: float = 0.9
+    #: The aperture correction varies across the field (the PSF does: focus,
+    #: coma, tilt): fitted per frame as a surface in (x, y) from the bright
+    #: isolated stars and applied per source, its error in ``flux_err``.
+    #: HAT-P-20 with a 1-FWHM aperture: bright-star excess 1.4 -> ~1.1.
+    aperture_correction_surface: bool = True
     scintillation_noise: bool = True
     #: Correction factor to Young's coefficient (Osborn et al.: median ≈ 1.5).
     scintillation_coefficient: float = 1.5
@@ -292,6 +297,7 @@ class ExtractionConfig:
             "psf_residual_sky": self.psf_residual_sky,
             "minimum_n_eps_stars": self.minimum_n_eps_stars,
             "saturation_fraction": self.saturation_fraction,
+            "aperture_correction_surface": self.aperture_correction_surface,
             "strict_epsf_checks": self.strict_epsf_checks,
             "photometry_extraction_method": self.photometry_extraction_method,
             "psf_find_in_residuals": self.psf_find_in_residuals,

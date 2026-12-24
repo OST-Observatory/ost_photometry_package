@@ -29,7 +29,13 @@ from .calibration_qc import (
 from .cmd_workflow import plot_cmds_from_table
 from .cmds import MakeCMDs
 from .correlation_qc import plot_track_qc
-from .extraction import plot_apertures, plot_cutouts, plot_epsf, plot_residual
+from .extraction import (
+    plot_aperture_correction_surface,
+    plot_apertures,
+    plot_cutouts,
+    plot_epsf,
+    plot_residual,
+)
 from .lightcurves import (
     fold_phase,
     has_differential_product,
@@ -93,6 +99,7 @@ __all__ = [
     "night_date_label",
     "plot_annotated_image",
     "plot_aperture_growth_curve",
+    "plot_aperture_correction_surface",
     "plot_apertures",
     "plot_calibration_color_color_cal_stars",
     "plot_calibrator_variability",

@@ -54,6 +54,8 @@ PER_FILTER_QC_COLUMNS = (
     "confusion_bias",
     "aperture_correction",
     "aperture_correction_err",
+    "aperture_correction_position",
+    "aperture_correction_position_err",
     "neighbour_flux_fraction",
     "blended",
     "centroid_shift",

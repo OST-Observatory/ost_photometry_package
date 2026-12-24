@@ -218,3 +218,84 @@ def test_estimate_pixel_error_without_uncert_extension():
     assert sigma_e[100, 100] == pytest.approx(np.sqrt(16.0**2 + 500.8 * 20.0), rel=0.05)
     with pytest.raises(ValueError, match="unit"):
         estimate_pixel_error(data, u.adu, exposure_time=20.0)
+
+
+def _frame_varying_psf(rng, size=400, n_side=8, flux=4.0e5):
+    """Stars on a grid; FWHM grows along y from 3.0 to 4.5 px."""
+    coords = np.linspace(30.0, size - 30.0, n_side)
+    xs, ys = (a.ravel() for a in np.meshgrid(coords, coords))
+    fwhms = 3.0 + 1.5 * ys / size
+    yy, xx = np.mgrid[:size, :size]
+    model = np.full((size, size), SKY)
+    for x0, y0, f in zip(xs, ys, fwhms, strict=True):
+        sig = f / 2.3548
+        model += flux / (2 * np.pi * sig**2) * np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * sig**2))
+    data = rng.poisson(model).astype(float) + rng.normal(0.0, READ_NOISE, model.shape)
+    return data - SKY, np.sqrt(model + READ_NOISE**2), xs, ys, fwhms
+
+
+def test_aperture_correction_surface_follows_a_psf_that_changes_across_the_field():
+    from ost_photometry.analyze.photometry_quality import aperture_correction_surface
+
+    rng = np.random.default_rng(11)
+    data, sigma, xs, ys, fwhms = _frame_varying_psf(rng)
+    r_ap = 3.75  # 1 FWHM of the mean PSF: the loss depends on the local width
+    pos = np.column_stack([xs, ys])
+    phot = aperture_photometry(data, CircularAperture(pos, r_ap), error=sigma)
+    sky = annulus_sky(data, sigma, CircularAnnulus(pos, R_IN, R_OUT))
+    flux = np.asarray(phot["aperture_sum"]) - sky["sky"] * np.pi * r_ap**2
+    err = np.asarray(phot["aperture_sum_err"])
+
+    def enclosed(r, f):
+        return 1.0 - np.exp(-(r**2) / (2.0 * (f / 2.3548) ** 2))
+
+    truth = 2.5 * np.log10(enclosed(R_IN, fwhms) / enclosed(r_ap, fwhms))
+    truth -= np.median(truth)
+    assert np.ptp(truth) > 0.1  # 1-FWHM aperture: > 0.1 mag across the field
+
+    out = aperture_correction_surface(data, sigma, xs, ys, flux, err, R_IN, R_IN, R_OUT,
+                                      isolation_radius=R_OUT + r_ap)
+    assert out["order"] == 2 and out["n"] == xs.size
+    assert np.std(out["offset"] - truth) < 0.005
+    assert out["rms_after"] < 0.3 * out["rms_before"]
+    assert np.all((out["offset_err"] > 0) & (out["offset_err"] < 0.005))
+
+    #   few stars: linear; too few: nothing
+    sub = np.arange(0, xs.size, 4)
+    lin = aperture_correction_surface(data, sigma, xs[sub], ys[sub], flux[sub], err[sub],
+                                      R_IN, R_IN, R_OUT)
+    assert lin["order"] == 1
+    none = aperture_correction_surface(data, sigma, xs[:5], ys[:5], flux[:5], err[:5],
+                                       R_IN, R_IN, R_OUT)
+    assert none["order"] == -1 and not np.any(none["offset"])
+
+
+def test_aperture_correction_surface_is_flat_for_a_constant_psf():
+    from ost_photometry.analyze.photometry_quality import aperture_correction_surface
+
+    rng = np.random.default_rng(12)
+    coords = np.linspace(25.0, SIZE - 25.0, 6)
+    xs, ys = (a.ravel() for a in np.meshgrid(coords, coords))
+    data, sigma = _frame([(x, y, 3.0e5) for x, y in zip(xs, ys, strict=True)], rng)
+    flux, err = _measure(data, sigma, np.column_stack([xs, ys]))
+    out = aperture_correction_surface(data, sigma, xs, ys, flux, err, R_IN, R_IN, R_OUT)
+    assert out["order"] == 2
+    assert np.max(np.abs(out["offset"])) < 3 * np.max(out["offset_err"]) + 1e-3
+
+
+def test_aperture_correction_surface_plot(tmp_path):
+    from ost_photometry.analyze.photometry_quality import aperture_correction_surface
+    from ost_photometry.analyze.plots import plot_aperture_correction_surface
+
+    rng = np.random.default_rng(13)
+    data, sigma, xs, ys, _fwhms = _frame_varying_psf(rng)
+    pos = np.column_stack([xs, ys])
+    phot = aperture_photometry(data, CircularAperture(pos, 3.75), error=sigma)
+    sky = annulus_sky(data, sigma, CircularAnnulus(pos, R_IN, R_OUT))
+    flux = np.asarray(phot["aperture_sum"]) - sky["sky"] * np.pi * 3.75**2
+    out = aperture_correction_surface(data, sigma, xs, ys, flux, np.asarray(phot["aperture_sum_err"]),
+                                      R_IN, R_IN, R_OUT)
+    assert len(out["fit_q"]) == xs.size and out["fit_used"].sum() == out["n"]
+    path = plot_aperture_correction_surface(str(tmp_path), out, "V_0", file_type="png")
+    assert path is not None and (tmp_path / "aperture" / "aperture_correction_surface_V_0.png").exists()
+    assert plot_aperture_correction_surface(str(tmp_path), {"order": -1}, "V_1") is None

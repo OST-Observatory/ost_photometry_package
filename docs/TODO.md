@@ -42,17 +42,57 @@ That is a **new** method (not the same as `run_second_order_campaign`, which red
 
 **Direction (optional):** optional `extinction_mode` / helper that fits star-level residuals; keep mk_calib campaign and tabulated/user k″ as the supported paths for applying SECOND order. Do **not** bolt this onto `fit_extinction_from_comparison_stars` (epoch-mean vs X destroys color information).
 
-### Bright stars scatter ~0.007 mag beyond `err_cal` (P2)
+### Bright stars scatter beyond `err_cal`: PSF varies across the field — done
 
-HAT-P-20 (172 epochs, per_image): epoch scatter of `mag_cal` for the
-brightest constant stars is 1.18 × `err_cal_rand` ⊕ photometric ZP error
-(err ≈ 0.012); fainter bins are 0.98–1.09. The differential light curves of
-the same stars are consistent (0.97–1.01), so the extra term is
-common-mode-like but not captured by the per-epoch zero point: candidates
-are spatial transparency / flat-field structure across the field or a
-magnitude-dependent term (non-linearity near saturation). Check residuals
-vs (x, y) and vs peak counts; if real, add it as a fitted floor.
-Check: `scripts/validation/calibration_checks.py`.
+HAT-P-20 (172 epochs, per_image, GaiaXP, 5σ, 75 calibrators per epoch):
+the brightest constant stars scattered 1.66 (V) / 1.42 (B) ×
+`err_cal_rand ⊕ σ_ZP,phot`. The differential curves were consistent
+because the excess is spatially coherent (residual series of neighbouring
+stars correlate +0.7, distant ones −0.5): per frame a gradient across the
+field that the constant zero point cannot take. Cause: the PSF width
+varies by 8–17 % across the sensor (fixed to the sensor, so it flips with
+the meridian flip); a 1-FWHM aperture loses a position-dependent part of
+the light, the aperture correction was one number per frame.
+
+Done: `aperture_correction_surface` (default on, see UNCERTAINTIES).
+Same frames, C7 photometry (2026-12-24/25, runs under
+`~/prakt/data_reduction_tests/default_c7_test_HAT-P-20/run_{flatcheck_*,surface*}`):
+
+| run | bright stars V / B | gradient y (V, half field) | flip steps V / B before → after flip correction | HAT-P-20 residual V |
+|---|---|---|---|---|
+| 1 FWHM | 1.66 / 1.42 | 0.042 mag | 34 / 29 mmag | 3.6 mmag |
+| 1 FWHM + flip correction | 1.37 / 1.30 | 0.029 mag | 34 → 12 / 29 → 12 | 3.5 |
+| 2 FWHM + flip correction | 1.09 / 1.12 | 0.004 mag | 9 → 9 / 11 → 10 | 9.1 |
+| **1 FWHM + surface** | 1.21 / 1.25 | 0.009 mag | — | 3.7 |
+| 1 FWHM + surface + flip correction | 1.17 / 1.22 | 0.007 mag | 14 → 9 / 20 → 12 | 3.8 |
+
+Open (P3): the remaining ~1.2 (2 FWHM reaches 1.1) — curvature terms of
+order > 2 or a PSF model per position (PSF photometry has one ePSF per
+frame); whether `pier_flip_flat_correction` should become the default
+(with the surface it removes only 14 → 9 mmag of flip steps in V).
+
+### Aperture correction across the field — more examples (P2)
+
+So far shown on one night (HAT-P-20, CDK20 + QHY600, 1-FWHM aperture).
+Before the result goes into the course material, repeat the comparison
+(surface off / on; `scripts/validation/calibration_checks.py`: epoch
+scatter of the bright stars; spatial correlation of their residuals;
+the plot `aperture_correction_surface_*`) on:
+
+- another C7 night with a meridian flip (`default_c7_test_ATO_J080.5805_10.6719`)
+  and one without;
+- N2 NGC 7789 (crowded, poor-seeing nights; per-image CMD: does the
+  surface change the CMD sequence width?) and NGC 6819;
+- T CrB (bin 1 and bin 2 frames: does the pattern scale with the binning?);
+- an archive field with another camera / telescope (QHY268, SBIG ST-8) and
+  PSF photometry on one of them (one ePSF per frame has the same problem).
+
+Collect per dataset: range of the surface across the frame, its change
+with the seeing, star scatter before / after, bright-star ratio before /
+after, and whether the linear / quadratic choice and the clipping hold up
+with few stars (< 30). If the pattern is stable per telescope, a fixed
+per-instrument map (or the surface averaged over a night) would be less
+noisy than one surface per frame.
 
 ### OST filter throughput → Vega↔AB offsets via synphot (P3)
 
