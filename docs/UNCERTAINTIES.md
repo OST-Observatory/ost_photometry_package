@@ -286,6 +286,10 @@ Stack headers:
     follows the star density; there the surface did not reduce the star
     scatter (V: 24.8 → 27.5 mmag) and made the catalog residuals worse.
     On HAT-P-20 every sampled frame passes (p < 10⁻⁴).
+  - *Crowded stacks:* switch it off (`aperture_correction_surface=False`,
+    as in the N2 scripts). With PSF photometry the significance test does
+    not catch it (NGC 7789 B: applied, catalog residuals 20.4 → 23.9 mmag);
+    measuring `q` with the neighbours subtracted did not help (see TODO).
 - **Neighbour light:** `neighbour_flux_fraction` is the light of the
   detected neighbours inside the measurement radius (Moffat with the image
   FWHM and the β of the growth curve) as a fraction of the star's flux;

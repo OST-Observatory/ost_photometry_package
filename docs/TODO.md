@@ -108,9 +108,20 @@ the night; the curvature is common. Findings on the way:
   0.03). **Open (P2):** with PSF photometry the star scatter of q is
   64–72 mmag (neighbour light in the ring at 1–2.5 FWHM follows the star
   density); V is rejected (p = 0.011), B is applied (p = 4·10⁻⁵) and worsens
-  the catalog residuals (20.4 → 23.9 mmag). Options: measure q on the
-  neighbour-subtracted image, require a small intrinsic scatter of q, or
-  switch the surface off for crowded N2 stacks.
+  the catalog residuals (20.4 → 23.9 mmag). Tried (December 2026, not
+  kept): q on the image with all fitted stars removed (APER: Moffat model of
+  the neighbour subtraction; PSF: residual image + F·EE_ePSF). APER: star
+  scatter of q 27 → 10 mmag, 1170 instead of 172 stars, p ≈ 10⁻¹⁸⁰, but the
+  catalog residuals got worse (B 21.7 → 25.8, V 26.7 → 30.6 mmag): the sky
+  from the ring at 2.5–4 FWHM holds the star's own wings, so a wider PSF
+  lowers q (6.25 × the aperture area at r_in). With the sky from 7–10 FWHM
+  the unresolved cluster light enters instead (range 150–170 mmag; B worse,
+  V better). PSF: the scatter of q stays at 65–70 mmag, so it is not
+  neighbour light. A threshold on the intrinsic scatter of q does not
+  separate the cases (N2 APER 25–27 mmag, HAT-P-20 25–42 mmag) and drops
+  the correction on poor frames with real gradients (T CrB). Remaining
+  option: switch the surface off for crowded stacks (N2 scripts, or
+  automatically from a crowding measure).
 - The pipeline excludes a star with a single masked pixel in its aperture
   (`aperture_masked_fraction > 0`). On the old T CrB 2024-08-15 frames
   (October 2025 reduction, large ccdmask mask) that left fewer than 10
