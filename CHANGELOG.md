@@ -24,6 +24,14 @@ section of this file.
   from it, not from the flat. Diagnostic plot
   `diagnostics/extraction/aperture/aperture_correction_surface_<filter>_<image>`
   (surface over the frame with the measured stars, measured vs fitted).
+  The fit clips in units of each star's own error (with the intrinsic
+  scatter), starts from the median and caps a star's weight at 4 × the
+  median weight: a slightly saturated or non-linear bright star otherwise
+  carried the weighted fit (T CrB: 113 instead of ~20 mmag). The surface
+  is applied only when it fits significantly better than a constant
+  (weighted F-test, p < 0.01; quadratic terms only when significant
+  against the plane); otherwise the plot says "NOT applied" (`p_value`,
+  `applied` in the result).
 
 - **Forced photometry of the objects of interest** (`forced_photometry_ooi`,
   default on): an object the finder misses on a frame is measured at its

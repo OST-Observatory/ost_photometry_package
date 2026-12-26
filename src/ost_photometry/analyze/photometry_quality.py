@@ -339,6 +339,16 @@ def aperture_correction(
 #: Stars needed for a linear / quadratic aperture-correction surface.
 SURFACE_MIN_STARS_LINEAR = 10
 SURFACE_MIN_STARS_QUADRATIC = 30
+#: Largest weight of one star in the surface fit, in units of the median
+#: weight: a bright star has a tiny error, and a slightly saturated or
+#: non-linear one would otherwise carry the fit (and stay within the clip).
+SURFACE_MAX_WEIGHT_RATIO = 4.0
+#: The surface is applied only when it fits the stars significantly better
+#: than a constant (weighted F-test, p below this); the quadratic terms only
+#: when they are significant against the plane. Frames with few or noisy
+#: stars (crowded fields: neighbour light in the ring) otherwise get a
+#: pattern of noise.
+SURFACE_MAX_P_VALUE = 0.01
 
 
 def _surface_basis(u: np.ndarray, v: np.ndarray, order: int) -> np.ndarray:
@@ -397,26 +407,35 @@ def aperture_correction_surface(
     with the field. For the stars of :func:`aperture_correction`,
     ``q = 2.5 log10(F(r_large) / F_measured)`` is fitted as a surface in
     the scaled position (linear from :data:`SURFACE_MIN_STARS_LINEAR`
-    stars, quadratic from :data:`SURFACE_MIN_STARS_QUADRATIC`), weighted,
-    with iterative ``clip_sigma`` clipping, and shifted so that its median
+    stars, quadratic from :data:`SURFACE_MIN_STARS_QUADRATIC`), weighted
+    (no star above :data:`SURFACE_MAX_WEIGHT_RATIO` × the median weight),
+    with iterative ``clip_sigma`` clipping in units of each star's error
+    and the intrinsic scatter (starting from the median, so a few precise
+    outliers cannot bend the first fit), and shifted so that its median
     over the fitted stars is 0 (the level stays with the global
     correction). Positions are clamped to the box of the fitted stars (no
-    extrapolation).
+    extrapolation). Applied only when significant against a constant
+    (weighted F-test, ``p_value`` < :data:`SURFACE_MAX_P_VALUE`); the
+    quadratic terms only when significant against the plane.
 
     Keys: ``offset`` (mag per source, to subtract: brighter where more
-    light falls outside the aperture), ``offset_err`` (prediction error,
-    mag), ``order`` (−1: no surface), ``n``, ``rms_before`` /
+    light falls outside the aperture; zeros when not applied),
+    ``offset_err`` (prediction error, mag), ``order`` (−1: too few stars;
+    else the order of the fitted surface), ``applied``, ``p_value``,
+    ``n``, ``rms_before`` /
     ``rms_after`` (robust scatter of q about its median / the surface);
     for the diagnostic plot (:func:`surface_offset`): ``fit_x``,
     ``fit_y``, ``fit_q`` (q of the candidate stars minus the level),
     ``fit_used`` (not clipped), ``coef``, ``level``, ``shape``, ``box``.
     """
+    from scipy import stats
     from scipy.spatial import cKDTree
 
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     n_src = x.size
     out = {"offset": np.zeros(n_src), "offset_err": np.zeros(n_src), "order": -1, "n": 0,
+           "applied": False, "p_value": float("nan"),
            "rms_before": float("nan"), "rms_after": float("nan")}
     flux = np.asarray(flux_measured, dtype=float)
     err = np.asarray(flux_err, dtype=float)
@@ -458,23 +477,69 @@ def aperture_correction_surface(
     order = 2 if idx.size >= SURFACE_MIN_STARS_QUADRATIC else 1
     keep = np.ones(idx.size, dtype=bool)
     s2 = 0.0
-    coef = None
-    for _ in range(6):
-        a = _surface_basis(u[keep], v[keep], order)
-        w = 1.0 / (q_err[keep] ** 2 + s2)
-        aw = a * np.sqrt(w)[:, None]
-        coef, *_ = np.linalg.lstsq(aw, q[keep] * np.sqrt(w), rcond=None)
-        resid = q - _surface_basis(u, v, order) @ coef
-        scale_r = 1.4826 * float(np.median(np.abs(resid[keep])))
+
+    def _weights(sel: np.ndarray) -> np.ndarray:
+        w_ = 1.0 / (q_err[sel] ** 2 + s2)
+        return np.minimum(w_, SURFACE_MAX_WEIGHT_RATIO * float(np.median(w_)))
+
+    def _fit(sel: np.ndarray) -> np.ndarray:
+        a_ = _surface_basis(u[sel], v[sel], order)
+        sw = np.sqrt(_weights(sel))
+        return np.linalg.lstsq(a_ * sw[:, None], q[sel] * sw, rcond=None)[0]
+
+    def _clip(res: np.ndarray, sel: np.ndarray) -> tuple[np.ndarray, float]:
+        scale_r = 1.4826 * float(np.median(np.abs(res[sel])))
         #   intrinsic star-to-star scatter about the surface, beyond the errors
-        s2 = max(0.0, scale_r**2 - float(np.median(q_err[keep] ** 2)))
-        new_keep = np.abs(resid) <= clip_sigma * max(scale_r, 1e-6)
-        if np.array_equal(new_keep, keep) or new_keep.sum() < SURFACE_MIN_STARS_LINEAR:
+        s2_ = max(0.0, scale_r**2 - float(np.median(q_err[sel] ** 2)))
+        #   in units of each star's own error (with the intrinsic scatter):
+        #   a precise star far off the surface (saturated, non-linear,
+        #   blended) is an outlier even within the scatter of the faint stars
+        z = res / np.sqrt(q_err**2 + s2_)
+        scale_z = max(1.4826 * float(np.median(np.abs(z[sel]))), 1.0)
+        return np.abs(z) <= clip_sigma * scale_z, s2_
+
+    basis_all = _surface_basis(u, v, order)
+    #   start from the median, not from a fit: a fit through a few precise
+    #   outliers would bend towards them and hide them in the inflated
+    #   scatter; stars clipped here come back once the surface fits them
+    resid = q - float(np.median(q))
+    for iteration in range(10):
+        new_keep, s2 = _clip(resid, keep)
+        if new_keep.sum() < SURFACE_MIN_STARS_LINEAR:
+            break
+        if iteration > 0 and np.array_equal(new_keep, keep):
             break
         keep = new_keep
+        resid = q - basis_all @ _fit(keep)
+    _, s2 = _clip(resid, keep)
+
+    def _wls(order_: int) -> tuple[np.ndarray, float]:
+        a_ = _surface_basis(u[keep], v[keep], order_)
+        w_ = _weights(keep)
+        sw = np.sqrt(w_)
+        coef_ = np.linalg.lstsq(a_ * sw[:, None], q[keep] * sw, rcond=None)[0]
+        return coef_, float(np.sum(w_ * (q[keep] - a_ @ coef_) ** 2))
+
+    def _p_value(chi2_small: float, k_small: int, chi2_big: float, k_big: int) -> float:
+        dof = int(keep.sum()) - k_big
+        if dof <= 0:
+            return 1.0
+        if chi2_big <= 0.0:
+            return 0.0
+        f_stat = ((chi2_small - chi2_big) / (k_big - k_small)) / (chi2_big / dof)
+        return float(stats.f.sf(max(f_stat, 0.0), k_big - k_small, dof))
+
+    n_terms = {0: 1, 1: 3, 2: 6}
+    _, chi2_const = _wls(0)
+    coef, chi2 = _wls(order)
+    if order == 2:
+        coef_plane, chi2_plane = _wls(1)
+        if _p_value(chi2_plane, 3, chi2, 6) > SURFACE_MAX_P_VALUE:
+            order, coef, chi2 = 1, coef_plane, chi2_plane
+    p_value = _p_value(chi2_const, 1, chi2, n_terms[order])
     a = _surface_basis(u[keep], v[keep], order)
     resid = q[keep] - a @ coef
-    w = 1.0 / (q_err[keep] ** 2 + s2)
+    w = _weights(keep)
     dof = max(int(keep.sum()) - a.shape[1], 1)
     chi2_nu = float(np.sum(w * resid**2)) / dof
     cov = np.linalg.pinv((a * w[:, None]).T @ a) * max(chi2_nu, 1.0)
@@ -483,8 +548,11 @@ def aperture_correction_surface(
     out.update({"coef": coef, "level": level, "shape": (int(ny), int(nx)), "box": box,
                 "fit_x": x[idx], "fit_y": y[idx], "fit_q": q - level, "fit_used": keep})
     out["order"] = order
-    #   evaluate at every source, clamped to the box of the fitted stars
-    out["offset"], out["offset_err"] = surface_offset(out, x, y, cov=cov)
+    out["p_value"] = p_value
+    out["applied"] = bool(p_value < SURFACE_MAX_P_VALUE)
+    if out["applied"]:
+        #   evaluate at every source, clamped to the box of the fitted stars
+        out["offset"], out["offset_err"] = surface_offset(out, x, y, cov=cov)
     out["n"] = int(keep.sum())
     out["rms_before"] = 1.4826 * float(np.median(np.abs(q[keep] - np.median(q[keep]))))
     out["rms_after"] = 1.4826 * float(np.median(np.abs(resid)))

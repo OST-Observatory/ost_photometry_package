@@ -261,7 +261,11 @@ Stack headers:
   loses a fraction of the light that depends on the position. Per frame
   `q = 2.5 log10(F(r_in) / F_aperture)` of the same bright isolated stars
   is fitted as a surface in (x, y) (quadratic from 30 stars, linear from
-  10, weighted, 3σ clipping, intrinsic scatter about the surface), median 0
+  10, weighted with no star above 4 × the median weight, 3σ clipping in
+  units of each star's error and the intrinsic scatter about the surface,
+  starting from the median; applied only when significant against a
+  constant, weighted F-test p < 0.01, and quadratic only when significant
+  against the plane), median 0
   (the level stays with the global correction), not extrapolated beyond
   the box of the fitted stars. Per source: `aperture_correction_position`
   (mag, subtracted) and its prediction error
@@ -272,6 +276,16 @@ Stack headers:
     1.7 × `err_cal_rand ⊕ σ_ZP,phot` with a gradient of 0.04 mag over half
     the field; the meridian flip turns the pattern with the field (steps
     of ~30 mmag that looked like a flat error).
+  - *Why the clipping in units of the star's error:* a slightly saturated
+    or non-linear bright star has a tiny error; the weighted fit followed
+    it and its residual stayed within the scatter of the faint stars (T CrB:
+    one such star made a 113 mmag surface instead of ~20 mmag).
+  - *Why the significance test:* with few or noisy stars a fitted surface
+    is a pattern of noise of tens of mmag. In a crowded stack (NGC 7789,
+    1-FWHM aperture) the ring at 1–2.5 FWHM holds neighbour light that
+    follows the star density; there the surface did not reduce the star
+    scatter (V: 24.8 → 27.5 mmag) and made the catalog residuals worse.
+    On HAT-P-20 every sampled frame passes (p < 10⁻⁴).
 - **Neighbour light:** `neighbour_flux_fraction` is the light of the
   detected neighbours inside the measurement radius (Moffat with the image
   FWHM and the β of the growth curve) as a fraction of the star's flux;

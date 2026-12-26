@@ -95,16 +95,30 @@ the night; the curvature is common. Findings on the way:
 
 - One saturated star (frames without `SATLEVEL`, or `SATLEVEL` not used)
   pulled a surface to 113 mmag instead of ~20: a bright star has a small
-  error, so the weighted fit follows it and the clipping keeps it. Option:
-  cap the weights or a robust (Huber) fit.
+  error, so the weighted fit follows it and the clipping keeps it. Fixed:
+  clipping in units of each star's error, start from the median, weight
+  cap. HAT-P-20 with it: bright-star ratio 1.21 → 1.14 (V), 1.25 → 1.20 (B).
+- Significance test added (weighted F-test against a constant, p < 0.01;
+  quadratic only if significant against the plane). It keeps the surface
+  on 12 / 12 HAT-P-20 frames, 9 / 10 T CrB 2024-08-15, 22 / 29 T CrB
+  2024-06-08 frames.
+- N2 NGC 7789 stack (crowded, 1-FWHM aperture): with APER the surface did
+  not lower the star scatter (V 24.8 → 27.5 mmag) and made the catalog
+  residuals worse (26.7 → 30.3 mmag); the test now rejects it (p = 0.07 /
+  0.03). **Open (P2):** with PSF photometry the star scatter of q is
+  64–72 mmag (neighbour light in the ring at 1–2.5 FWHM follows the star
+  density); V is rejected (p = 0.011), B is applied (p = 4·10⁻⁵) and worsens
+  the catalog residuals (20.4 → 23.9 mmag). Options: measure q on the
+  neighbour-subtracted image, require a small intrinsic scatter of q, or
+  switch the surface off for crowded N2 stacks.
 - The pipeline excludes a star with a single masked pixel in its aperture
   (`aperture_masked_fraction > 0`). On the old T CrB 2024-08-15 frames
   (October 2025 reduction, large ccdmask mask) that left fewer than 10
   stars on 28 of 30 V frames.
 
-Still to do: N2 NGC 7789, an archive field with another camera, PSF
-photometry, and the pipeline off / on comparison (bright-star ratio) on a
-second night.
+Still to do: the crowded PSF case above, an archive field with another
+camera, and the pipeline off / on comparison (bright-star ratio) on a
+second night with a current reduction.
 
 ### OST filter throughput → Vega↔AB offsets via synphot (P3)
 

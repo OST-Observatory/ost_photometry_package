@@ -140,7 +140,8 @@ def plot_aperture_correction_surface(
     over the frame, contours, and the bright isolated stars it was fitted
     to, coloured by their own measured value on the same scale (grey
     crosses: clipped). Right: measured against fitted per star, 1 : 1 line;
-    the robust star scatter before / after the surface in the title.
+    the robust star scatter before / after the surface in the title. A
+    surface that was not significant (not applied) is shown with that note.
     """
     from ..photometry_quality import surface_offset
 
@@ -186,8 +187,11 @@ def plot_aperture_correction_surface(
     ax_map.set_ylabel("y [pixel]")
     ax_map.legend(handles=handles, fontsize=8, loc="upper right", framealpha=0.9)
     kind = "quadratic" if surface["order"] == 2 else "linear"
-    ax_map.set_title(f"fitted surface ({kind}, {surface['n']} stars): "
-                     f"{float(np.ptp(grid)):.0f} mmag across the frame", fontsize=10)
+    p_value = surface.get("p_value", float("nan"))
+    p_text = f", p = {p_value:.1g}" if np.isfinite(p_value) else ""
+    status = "" if surface.get("applied", True) else "\nnot significant: NOT applied"
+    ax_map.set_title(f"fitted surface ({kind}, {surface['n']} stars{p_text}): "
+                     f"{float(np.ptp(grid)):.0f} mmag across the frame{status}", fontsize=10)
 
     ax_cmp.scatter(fitted[used], measured[used], s=16, color="tab:blue",
                    label="stars of the fit")

@@ -256,6 +256,7 @@ def test_aperture_correction_surface_follows_a_psf_that_changes_across_the_field
     out = aperture_correction_surface(data, sigma, xs, ys, flux, err, R_IN, R_IN, R_OUT,
                                       isolation_radius=R_OUT + r_ap)
     assert out["order"] == 2 and out["n"] == xs.size
+    assert out["applied"] and out["p_value"] < 1e-6
     assert np.std(out["offset"] - truth) < 0.005
     assert out["rms_after"] < 0.3 * out["rms_before"]
     assert np.all((out["offset_err"] > 0) & (out["offset_err"] < 0.005))
@@ -264,10 +265,53 @@ def test_aperture_correction_surface_follows_a_psf_that_changes_across_the_field
     sub = np.arange(0, xs.size, 4)
     lin = aperture_correction_surface(data, sigma, xs[sub], ys[sub], flux[sub], err[sub],
                                       R_IN, R_IN, R_OUT)
-    assert lin["order"] == 1
+    assert lin["order"] == 1 and lin["applied"]
     none = aperture_correction_surface(data, sigma, xs[:5], ys[:5], flux[:5], err[:5],
                                        R_IN, R_IN, R_OUT)
     assert none["order"] == -1 and not np.any(none["offset"])
+
+
+def test_aperture_correction_surface_ignores_precise_outliers():
+    """Two slightly saturated stars in the corners (frames without
+    ``SATLEVEL``): their tiny errors made the weighted fit follow them,
+    within the clip of the faint stars' scatter; now they are clipped in
+    units of their own error and the surface stays flat."""
+    from ost_photometry.analyze.photometry_quality import (
+        aperture_correction_surface,
+        surface_offset,
+    )
+
+    rng = np.random.default_rng(21)
+    size, fwhm = 400, 3.75
+    sig = fwhm / 2.3548
+    coords = np.linspace(30.0, size - 30.0, 8)
+    xs, ys = (a.ravel() for a in np.meshgrid(coords, coords))
+    fluxes = 2.5e4 * rng.uniform(1.0, 4.0, xs.size)
+    saturated = [0, 7]
+    fluxes[saturated] = 1.0e7
+    yy, xx = np.mgrid[:size, :size]
+    model = np.full((size, size), SKY)
+    for x0, y0, f in zip(xs, ys, fluxes, strict=True):
+        model += f / (2 * np.pi * sig**2) * np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * sig**2))
+    data = rng.poisson(model).astype(float) + rng.normal(0.0, READ_NOISE, model.shape)
+    data = np.minimum(data, 2.0e5) - SKY  # full well: flat-topped cores
+    sigma = np.sqrt(model + READ_NOISE**2)
+    pos = np.column_stack([xs, ys])
+    phot = aperture_photometry(data, CircularAperture(pos, fwhm), error=sigma)
+    sky = annulus_sky(data, sigma, CircularAnnulus(pos, R_IN, R_OUT))
+    flux = np.asarray(phot["aperture_sum"]) - sky["sky"] * np.pi * fwhm**2
+    err = np.asarray(phot["aperture_sum_err"])
+
+    out = aperture_correction_surface(data, sigma, xs, ys, flux, err, R_IN, R_IN, R_OUT,
+                                      isolation_radius=R_OUT + fwhm)
+    assert not np.any(out["fit_used"][saturated])
+    assert out["fit_q"][saturated].min() > 0.02  # they do deviate
+    #   the fitted surface is flat (before: up to 36 mmag at 6 mmag error)
+    #   and not significant, so nothing is applied
+    fitted, _ = surface_offset(out, xs, ys)
+    assert np.ptp(fitted) < 0.015
+    assert not out["applied"] and out["p_value"] > 0.01
+    assert not np.any(out["offset"]) and not np.any(out["offset_err"])
 
 
 def test_aperture_correction_surface_is_flat_for_a_constant_psf():
@@ -279,8 +323,9 @@ def test_aperture_correction_surface_is_flat_for_a_constant_psf():
     data, sigma = _frame([(x, y, 3.0e5) for x, y in zip(xs, ys, strict=True)], rng)
     flux, err = _measure(data, sigma, np.column_stack([xs, ys]))
     out = aperture_correction_surface(data, sigma, xs, ys, flux, err, R_IN, R_IN, R_OUT)
-    assert out["order"] == 2
-    assert np.max(np.abs(out["offset"])) < 3 * np.max(out["offset_err"]) + 1e-3
+    #   no significant surface: nothing applied
+    assert out["order"] >= 1 and not out["applied"] and out["p_value"] > 0.01
+    assert not np.any(out["offset"]) and not np.any(out["offset_err"])
 
 
 def test_aperture_correction_surface_plot(tmp_path):
@@ -299,3 +344,6 @@ def test_aperture_correction_surface_plot(tmp_path):
     path = plot_aperture_correction_surface(str(tmp_path), out, "V_0", file_type="png")
     assert path is not None and (tmp_path / "aperture" / "aperture_correction_surface_V_0.png").exists()
     assert plot_aperture_correction_surface(str(tmp_path), {"order": -1}, "V_1") is None
+    #   a surface that was fitted but not applied is still shown
+    flat = dict(out, applied=False, p_value=0.4)
+    assert plot_aperture_correction_surface(str(tmp_path), flat, "V_2", file_type="png") is not None

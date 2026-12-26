@@ -381,7 +381,7 @@ def _extraction_quality(
         )
     position = np.zeros(len(phot))
     position_err = np.zeros(len(phot))
-    if surface is not None and surface["order"] >= 0:
+    if surface is not None and surface.get("applied", False):
         position = np.asarray(surface["offset"], dtype=float)
         position_err = np.asarray(surface["offset_err"], dtype=float)
         factor = 10.0 ** (0.4 * position)
@@ -395,7 +395,13 @@ def _extraction_quality(
         _log(
             f"Aperture correction across the field ({'quadratic' if surface['order'] == 2 else 'linear'}, "
             f"{surface['n']} stars): {1000 * float(np.ptp(position)):.1f} mmag range, star scatter "
-            f"{1000 * surface['rms_before']:.1f} -> {1000 * surface['rms_after']:.1f} mmag"
+            f"{1000 * surface['rms_before']:.1f} -> {1000 * surface['rms_after']:.1f} mmag, "
+            f"p = {surface['p_value']:.1g}"
+        )
+    elif surface is not None and surface["order"] >= 0:
+        _log(
+            f"Aperture correction across the field: not significant against a constant "
+            f"({surface['n']} stars, p = {surface['p_value']:.2g}); not applied."
         )
     elif surface is not None:
         _log(f"Aperture correction across the field: only {surface['n']} suitable stars; not applied.")

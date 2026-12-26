@@ -81,7 +81,9 @@ measured against fitted per star with the 1 : 1 line, star scatter before
 and after the surface. A range of a few mmag is harmless; tens of mmag
 (HAT-P-20 with a 1-FWHM aperture: ~90 mmag) mean the uncorrected
 magnitudes would carry a gradient across the field that changes with the
-seeing. Per-source values: `aperture_correction_position` and
+seeing. The title gives the p-value against a constant; a surface that is
+not significant (p ≥ 0.01: few or noisy stars) is shown with "NOT applied"
+and leaves the magnitudes unchanged. Per-source values: `aperture_correction_position` and
 `aperture_correction_position_err` in the photometry tables.
 
 In **multi-image** extraction, frames that fail ePSF construction (too few
