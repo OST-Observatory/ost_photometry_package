@@ -6,7 +6,7 @@ Closed migration notes live in [ARCHITECTURE_AND_MIGRATION.md](ARCHITECTURE_AND_
 [PIPELINE_CONFIG.md](PIPELINE_CONFIG.md), [DIAGNOSTICS.md](DIAGNOSTICS.md), and
 [COMPATIBILITY_REPORT.md](COMPATIBILITY_REPORT.md).
 
-**As of:** December 2026
+**As of:** 25 December 2026 (completed items are in the CHANGELOG)
 
 **Priorities:** P1 = next sprint · P2 = track, no urgency · P3 = optional / long-term · — = operational, not code debt
 
@@ -42,34 +42,16 @@ That is a **new** method (not the same as `run_second_order_campaign`, which red
 
 **Direction (optional):** optional `extinction_mode` / helper that fits star-level residuals; keep mk_calib campaign and tabulated/user k″ as the supported paths for applying SECOND order. Do **not** bolt this onto `fit_extinction_from_comparison_stars` (epoch-mean vs X destroys color information).
 
-### Bright stars scatter beyond `err_cal`: PSF varies across the field — done
+### Remaining bright-star excess; pier-flip flat correction as default? (P3)
 
-HAT-P-20 (172 epochs, per_image, GaiaXP, 5σ, 75 calibrators per epoch):
-the brightest constant stars scattered 1.66 (V) / 1.42 (B) ×
-`err_cal_rand ⊕ σ_ZP,phot`. The differential curves were consistent
-because the excess is spatially coherent (residual series of neighbouring
-stars correlate +0.7, distant ones −0.5): per frame a gradient across the
-field that the constant zero point cannot take. Cause: the PSF width
-varies by 8–17 % across the sensor (fixed to the sensor, so it flips with
-the meridian flip); a 1-FWHM aperture loses a position-dependent part of
-the light, the aperture correction was one number per frame.
-
-Done: `aperture_correction_surface` (default on, see UNCERTAINTIES).
-Same frames, C7 photometry (2026-12-24/25, runs under
-`~/prakt/data_reduction_tests/default_c7_test_HAT-P-20/run_{flatcheck_*,surface*}`):
-
-| run | bright stars V / B | gradient y (V, half field) | flip steps V / B before → after flip correction | HAT-P-20 residual V |
-|---|---|---|---|---|
-| 1 FWHM | 1.66 / 1.42 | 0.042 mag | 34 / 29 mmag | 3.6 mmag |
-| 1 FWHM + flip correction | 1.37 / 1.30 | 0.029 mag | 34 → 12 / 29 → 12 | 3.5 |
-| 2 FWHM + flip correction | 1.09 / 1.12 | 0.004 mag | 9 → 9 / 11 → 10 | 9.1 |
-| **1 FWHM + surface** | 1.21 / 1.25 | 0.009 mag | — | 3.7 |
-| 1 FWHM + surface + flip correction | 1.17 / 1.22 | 0.007 mag | 14 → 9 / 20 → 12 | 3.8 |
-
-Open (P3): the remaining ~1.2 (2 FWHM reaches 1.1) — curvature terms of
-order > 2 or a PSF model per position (PSF photometry has one ePSF per
-frame); whether `pier_flip_flat_correction` should become the default
-(with the surface it removes only 14 → 9 mmag of flip steps in V).
+With `aperture_correction_surface` the brightest constant stars of the
+HAT-P-20 night still scatter 1.21 (V) / 1.25 (B) ×
+`err_cal_rand ⊕ σ_ZP,phot` (1.66 / 1.42 without it; a 2-FWHM aperture
+reaches 1.1). Candidates: terms of order > 2, or a PSF model per position
+(PSF photometry has one ePSF per frame). Also open: whether
+`pier_flip_flat_correction` should become the default — with the surface
+it reduces the flip steps only from 14 → 9 mmag (V) and 20 → 12 mmag (B).
+Decide after the examples below (nights with flips at different times).
 
 ### Aperture correction across the field — more examples (P2)
 
@@ -79,13 +61,15 @@ Before the result goes into the course material, repeat the comparison
 scatter of the bright stars; spatial correlation of their residuals;
 the plot `aperture_correction_surface_*`) on:
 
-- another C7 night with a meridian flip (`default_c7_test_ATO_J080.5805_10.6719`)
-  and one without;
+- another C7 night with a meridian flip (e.g. ATO J080.5805+10.6719; the
+  local test copy is gone, fetch it from the archive) and one without;
 - N2 NGC 7789 (crowded, poor-seeing nights; per-image CMD: does the
   surface change the CMD sequence width?) and NGC 6819;
 - T CrB (bin 1 and bin 2 frames: does the pattern scale with the binning?);
 - an archive field with another camera / telescope (QHY268, SBIG ST-8) and
-  PSF photometry on one of them (one ePSF per frame has the same problem).
+  PSF photometry on one of them (one ePSF per frame has the same problem);
+- nights with the meridian flip at different times, with and without
+  `pier_flip_flat_correction` (see the item above).
 
 Collect per dataset: range of the surface across the frame, its change
 with the seeing, star scatter before / after, bright-star ratio before /
@@ -93,6 +77,34 @@ after, and whether the linear / quadratic choice and the clipping hold up
 with few stars (< 30). If the pattern is stable per telescope, a fixed
 per-instrument map (or the surface averaged over a night) would be less
 noisy than one surface per frame.
+
+First results (December 2026, CDK20 + QHY600; the surface fitted frame by
+frame outside the pipeline with the package FWHM, saturated stars out;
+F-test of the surface against a constant):
+
+| dataset | stars per frame | range | p < 0.05 | pattern |
+|---|---|---|---|---|
+| HAT-P-20, bin 3, flip | 113–190 (40 at the end) | 40–118 mmag | 12 / 12 | linear y term flips sign with the pier side (+50…+70 → −50…−71 mmag), smaller later in the night |
+| T CrB 2024-08-15, bin 2, one side | 11–23 (linear) | 50–107 mmag | 9 / 10 | the same y gradient on every frame (−36…−79 mmag) |
+| T CrB 2024-06-08, bin 1 + bin 2 on one grid, flip | 57–134 | V 30–132, B 37–140 mmag | V 10 / 14, B 11 / 15 | xx curvature (−18…−64 mmag) the same for bin 1 and bin 2: optical, not a pixel effect |
+
+So the surface is real on most frames, also with few stars; frames
+without a significant surface had poor seeing or few stars. Not suited
+as a fixed map: the linear terms change with the pier side and through
+the night; the curvature is common. Findings on the way:
+
+- One saturated star (frames without `SATLEVEL`, or `SATLEVEL` not used)
+  pulled a surface to 113 mmag instead of ~20: a bright star has a small
+  error, so the weighted fit follows it and the clipping keeps it. Option:
+  cap the weights or a robust (Huber) fit.
+- The pipeline excludes a star with a single masked pixel in its aperture
+  (`aperture_masked_fraction > 0`). On the old T CrB 2024-08-15 frames
+  (October 2025 reduction, large ccdmask mask) that left fewer than 10
+  stars on 28 of 30 V frames.
+
+Still to do: N2 NGC 7789, an archive field with another camera, PSF
+photometry, and the pipeline off / on comparison (bright-star ratio) on a
+second night.
 
 ### OST filter throughput → Vega↔AB offsets via synphot (P3)
 
@@ -127,20 +139,6 @@ Steps are already modular via config. What is missing is **persist and continue 
 ---
 
 ## Reduce
-
-### Memory of registration with mixed binning — done
-
-Registering bin-2 frames onto a bin-1 QHY600 grid (61 Mpx) needed 8–11 GB
-per worker and ran a 62 GB laptop out of memory with all cores. Measured
-per pixel of the reference grid: 160 B (`aa_true`) and 225 B (`wcs`) at
-the same binning; the coordinate arrays of `reproject_interp` (whole
-output at once) and of skimage's nearest-neighbour warp of the mask (no
-fast path for order 0) dominated. Now ~100 B (~55 B for bin 2 onto
-bin 1): reprojection in row strips, mask warp with
-`scipy.ndimage.affine_transform`, reference read from its header; the
-worker count follows the free memory (`align.alignment_workers`). Not
-done: float32 reprojection, choosing the coarsest binning as the common
-grid (changes the results; only if the memory is still a problem).
 
 ### Camera catalog — missing manufacturer curves (P2)
 
@@ -196,133 +194,24 @@ Workaround: `reduce.weighted_combine.weighted_average_combine`, used by
 
 Facade plus reduction-specific helpers; already delegates to `exposure`, `instrument`, `masks`, `wcs_reduce`, …. Incremental only when touching the affected area.
 
-### WCS-based registration (`shift_method="wcs"`)
+### Registration — open items (P3)
 
-Optional alignment backend: solve a celestial WCS per frame if missing
-(``wcs_method``, default ASTAP) and **reproject onto the reference image
-WCS**. Default remains ``aa_true`` (star-triangle / astroalign) for dense
-fields and sub-pixel stacks. Use ``wcs`` for large dithers, sparse fields,
-filter-to-filter stacks, or as a fallback when astroalign fails.
+- **Thin the method zoo.** Keep `aa_true` (default) and `wcs`. `skimage` /
+  `aa` stay as translation-only options. Mark `own` (FFT phase
+  correlation) and `flow` (bad for stacking) as not recommended /
+  explicit-only. Canonical names live in
+  `ost_photometry.reduce.registration.SHIFT_METHODS`.
+- **Memory, only if still a problem:** float32 reprojection; the coarsest
+  binning as the common grid (changes the results). Today ~100 B per
+  reference pixel (~55 B for bin 2 onto bin 1).
+- Keep `aa_true` for N2 cluster stacks unless `wcs` is clearly better on
+  that dataset.
 
-Do **not** run ASTAP twice: alignment writes WCS onto the reduced frames;
-``find_wcs_of_all_images`` is skipped after ``shift_method="wcs"`` unless
-``force_wcs_determination``. Like every method, ``wcs`` writes the
-reference pixel grid. Keep ``aa_true`` for N2 cluster stacks unless WCS
-align is clearly better on that dataset.
+### Global single-grid alignment (optional P3)
 
-### Registration follow-ups (P2)
-
-From the method comparison (`compare_registration`). Do these before
-starting drizzle.
-
-1. **Silent drop of failed frames — done.** `align_images` returns an
-   `AlignmentResult` (`registration.accounting`); every `apply_*` worker
-   reports `(basename, success, note)`, the per-group summary “n of N
-   frames aligned; skipped: …” is printed, and skipped frames land in
-   `frame_quality.ecsv` (`aligned`, `align_note`).
-
-2. **Stale WCS after `aa_true` — done.** `astro_align` copies the
-   **reference WCS** onto the warped `CCDData`; skipped frames are reported
-   (item 1). Only the tests in item 5 remain before drizzle.
-
-3. **Dispatcher duplication — done.** `registration/backends.py`: every
-   method is an `AlignmentBackend` with `prepare` (shifts, plate solutions,
-   frames skipped up front) and `apply` (frame on the reference grid plus a
-   `FrameTransform`). `align_frame` is the one worker; it writes the frame
-   (header `ALIGNMTH`) and one YAML per frame with the same keys for every
-   method (`method`, `source`, `reference`, `dx_pix`, `dy_pix`, 3×3
-   `matrix` or `null` for `flow`, `flip`, extras). The old `apply_*`
-   functions are thin wrappers.
-
-4. **Thin the method zoo (P3).** Keep `aa_true` (default) and `wcs`.
-   `skimage` / `aa` stay as translation-only options. Mark `own` (FFT
-   phase correlation; the nested loops are gone) and `flow` (bad for stacking) as not recommended /
-   explicit-only. Canonical names live in
-   `ost_photometry.reduce.registration.SHIFT_METHODS`.
-
-5. **Tests — done** (`tests/test_registration_shifts.py`, synthetic star
-   fields). Shifts are `(dy, dx)` in Python axes, back onto the reference,
-   for `skimage`, `own` and `aa`; `aa` keeps sub-pixel shifts; trimmed
-   frames and `aa_true` (reference grid, reference WCS, uncovered edge
-   masked and NaN) put the stars on the same pixels; `align_image_main`
-   end to end. Bugs found and fixed: `own` misaligned every frame by 2 px
-   in both axes (a ±2 index correction); failed shifts (NaN) made the
-   running median of `detect_outlier` flag good neighbouring frames; a
-   window longer than the series flagged the ends of a drifting short
-   series; `aa_true` aborted the whole alignment on a frame without an
-   uncertainty array.
-
-### Unify alignment backends (P2 pragmatic; P3 optional global grid)
-
-Today there are **two backend families** and **two workflow stages**.
-
-- **Stage 1** (`shift_all=False`, N2): align lights **per filter** onto that
-  filter’s reference, then stack.
-- **Stage 2:** align those stacks **across filters**. Arrays must share a
-  shape, so `reduce_main` pads with `make_big_images` unless
-  `shift_method` is `aa_true` or `wcs` (those already warp/reproject onto
-  the reference grid).
-
-Translation-only methods (`aa`, `skimage`, `own`) still trim to overlap
-and need the pad; `aa_true` / `wcs` skip it. That fork is the debt.
-
-#### Pragmatic path (P2) — done
-
-Every method writes the reference shape and WCS; uncovered pixels are NaN
-and masked (`skimage` / `own` move whole pixels without resampling, `aa`
-shifts bilinearly). `reduce_main` no longer calls `make_big_images` (kept
-as a helper). Optional `crop_to_common_coverage` crops each alignment
-group to the box every frame covers (`CROPCOV`). Found on the way:
-stage 2 aligned the stacks inside the output directory and, for
-`aa_true` / `wcs` without debug, the clean-up removed that directory with
-every result; the input is no longer removed when it is the output
-directory or one of its parents. The masked
-`skimage` phase correlation needs ~7.6 GB per worker on full QHY600
-frames; four workers ran a 62 GB laptop out of memory (silent kill), so
-its worker count is now capped by `core.parallel.workers_for_memory`.
-Tests: `tests/test_registration_backends.py`.
-
-Plan as written before:
-
-
-Give every backend the same contract: `fit` → `apply` → diagnostic YAML,
-and **apply puts the frame on the reference pixel grid** (same shape and
-origin as the reference; mask uncovered pixels). Drop `make_big_images`
-from `reduce_main` and the
-`if shift_method not in ("aa_true", "wcs")` branch. **Keep** the
-filter-then-inter-filter two-pass so N2 still writes
-`combined_trimmed_filter_*.fit` after stage 2.
-
-Do this together with the backend protocol (follow-up 3), after
-skipped-frame reporting, WCS-after-`aa_true`, and the registration tests.
-Translation-only methods resample or pad **inside** `apply`;
-`make_big_images` may remain as a private helper. Drizzle later plugs into
-the same contract.
-
-**Advantages:**
-
-- One code path: no pad-then-trim vs warp split, fewer silent size bugs.
-- `wcs` / `aa_true` / later drizzle look the same; a new backend only
-  implements the protocol.
-- Masks/NaNs instead of 0-borders (cleaner median stacks and photometry).
-- Course flow and output names stay: stack per filter, then align stacks.
-- `make_big_images` is no longer a workflow special case that only some
-  methods hit.
-
-**Disadvantages:**
-
-- Translation-only must resample or pad internally; pure integer
-  shift+trim is no longer the apply path (it can stay as a helper).
-- Small extra cost vs today’s integer trim for `skimage` / `aa`.
-- The two-pass is still two `align_images` calls; inter-filter offsets
-  are not folded into stage 1.
-- Dispatcher rewrite is required before this pays off (do not pad-remove
-  without the protocol).
-
-#### Optional: global single-grid alignment (P3)
-
-After the pragmatic path: one reference (one filter or one celestial WCS)
-for **all** lights *before* stacking. Stage 2 and the
+Every method already puts its frames on the reference grid of its
+alignment group. Optional next step: one reference (one filter or one
+celestial WCS) for **all** lights *before* stacking. Stage 2 and the
 `shift_all` vs N2 fork collapse. Do **not** start this until course
 filenames and “which image is the global reference” are agreed.
 
@@ -349,12 +238,12 @@ filenames and “which image is the global reference” are agreed.
 
 ### Drizzle as a future alignment method (P3)
 
-Add `shift_method="drizzle"` (e.g. `drizzlepac` / `astrodrizzle`) after
-skipped-frame reporting, WCS-after-`aa_true`, the registration tests, and
-the **pragmatic** backend unification above. Do **not** start drizzle
-while those are open. Drizzle belongs on the same “put this frame on the
-reference pixel grid” path as `wcs` / `aa_true` (no `make_big_images`
-pad), and should reuse the backend protocol once that exists. Global
+Add `shift_method="drizzle"` (e.g. `drizzlepac` / `astrodrizzle`) as
+one more `AlignmentBackend` (`registration/backends.py`; its
+prerequisites — skipped-frame reporting, WCS after `aa_true`, the
+registration tests, every method on the reference grid — are done).
+Drizzle puts the frame on the reference pixel grid like `wcs` /
+`aa_true`. Global
 single-grid alignment (optional P3) is the nicer drizzle target but is
 not a prerequisite if the two-pass already emits a common grid per
 filter.
@@ -365,10 +254,6 @@ filter.
 Matching uses `image.wcs`. A later cleanup can make the series handle a
 property/view of `image_list[reference_image_index].wcs` so the two cannot
 diverge. Not required for photometry.
-
-Sparse tracks (`require_complete_intersection=False`) are a C7 script
-setting; the package default stays dense for mk_calib. Other multi-image
-courses can opt in later.
 
 ---
 
@@ -416,290 +301,51 @@ Do **not** add more per-star PDFs, interactive HTML/plotly, a prettier
 `ImageSeries` flux backend, or a full eclipse MCMC. Those cement the old dual
 path or assume the table physics below already exists.
 
-### Two light-curve products, not one API — done
+### Night comparison with the differential product (P2)
 
-Both products live on `light_curves.ecsv` as **columns of the same rows**
-(source × filter × epoch), so every `(id, filter)` consumer keeps working:
+`4_compare_nights.py` (`plot_nights_compare_from_table`) overlays only the
+catalog-transformed product (`mag`, flux for Clear; optionally with a
+nightly zero point). Shape and depth from night to night are better
+compared on `dmag`, which is free of the catalog zero point.
 
-| Product | Columns | What it is for |
-|---------|---------|----------------|
-| **Catalog-transformed** | `mag` / `mag_err` (`mag_cal_*`), or `flux` for unfiltered bands | Absolute level, colour, comparison to catalogs / other nights / other sites. ZP, colour term, and catalog \(\sigma\) stay in the error budget. |
-| **Differential** | `dflux` / `dflux_err`, display `dmag` / `dmag_err` (from `mag_inst` only) | Shape and **depth** without a catalog ZP. |
+**Direction:** an option for the product (transformed / differential) in
+`plot_nights_compare_from_table` and the C7 script; the plots say which
+product they show.
 
-Plots say which product they show (`lightcurve_jd_*` vs `lightcurve_diff_*`).
-Open: the C7 night comparison (`4_compare_nights.py`) still uses only the
-transformed product.
+### Period search on a real multi-night series (P2)
 
-### Quiet comparison ensemble — differential product — done
+Tested on synthetic series, the one-night HAT-P-20 curve and the two-night
+HD 229588 field (daily aliases, `phase_gap`). Next: an archive series with
+three or more nights. The C7 student script keeps
+`light_curve_period_search = "none"` until that is decided (do **not**
+switch it on by default yet).
 
-`analyze.post_processing.differential_light_curve`: quiet ensemble from all
-similar-magnitude field stars (robust preselection, then RMS without bad
-epochs; leave-one-out for members), `dmag` / `dflux` with errors free of
-catalog σ, `tables/light_curve_ensemble.ecsv`, `ensemble_qc_*` and
-`lightcurve_diff_*` plots. See [DIAGNOSTICS.md](DIAGNOSTICS.md#light-curves).
-Selection ranks by the measured RMS, not the excess RMS, so wrong error
-bars cannot decide it (the HAT-P-20 test table, written with the APER error
-formula before 2026-09-08, has `err_V` 8× too large and every star had
-excess 0).
+### Bad-epoch flags in the folded binning (P3)
 
-### Global bad-epoch flags — done
+`flag_epoch` (`ensemble_incomplete`, `transparency`, `ensemble_scatter`)
+is used by the period search, not yet by the binned folded curve.
 
-`flag_epoch` / `flag_epoch_reason` (`ensemble_incomplete`, `transparency`
-vs the night's extinction trend, `ensemble_scatter`), plotted distinct from
-per-star outliers. Used by the period search; not yet by the folded binning.
+### HD 229588 archive field — follow-ups (P3)
 
-### Inflate photometric uncertainties — done
+Archive run "HD 229588" (Sep 2024, QHY600 4x4, Clear 30 s, 2 nights, 404
+frames; the target is MGAB-V1289, HW Vir type, P = 0.106832 d). Fixes are
+in the CHANGELOG. Open:
 
-Done in the uncertainty overhaul (package 5): `mag_err` / `mag_err_sys` for
-the transformed product, ensemble excess and Birge factor in the
-common-mode error of the differential product. HAT-P-20 rerun (X < 1.3, all
-constant stars, six magnitude bins): scatter / `dmag_err` 0.95–1.02,
-scatter / `mag_err` 0.94–1.08. ATO (Clear, flux fallback, frames reduced
-before package 3): 0.88–0.92. History below.
-
-Error bars on the **transformed** curve include photon/sky \(\sigma_m\) and,
-honestly, catalog/ZP scatter. On the **differential** curve they must not
-include catalog \(\sigma\): only photometry of OOI and ensemble, plus the
-ensemble’s excess RMS as systematic floor. If the quiet ensemble has 0.02 mag
-excess RMS, that floor applies to `dmag_err`.
-
-A 0.03 mag “variation” on `mag_cal_*` can still be the night **or** the
-catalog; on `dmag` it should not be the catalog.
-
-**Error budget, HAT-P-20 C7 night (October 2026, 80 aligned V frames,
-20 s, 0.5 m, X ≈ 1.15, stars V ≈ 11–12):**
-
-| Term | mag |
-|------|-----|
-| `err_V` in the April 2026 table (APER formula before 2026-09-08) | 0.019 |
-| Current APER formula (`hypot(σ_sum, σ_sky)`) on the same frames | 0.0023 |
-| Same with the empirical sky σ instead of the `UNCERT` map | 0.0026 |
-| Scintillation (Young 1967 × 1.5, Osborn et al. 2015) | 0.0021 |
-| Predicted differential scatter (all of the above + ensemble) | 0.0035 |
-| Measured point-to-point scatter, leave-one-out | 0.0024–0.0051 (median 0.0041) |
-
-So the old errors were too **large** (fixed bug), and current errors are
-too **small** for bright stars.
-
-**Rerun with 0.6.0 + `5eb3a64` (October 2026, reduction and photometry from
-the raw frames, `run_v0.6/`):** `err_V` of the OOI is 0.0023 mag (no
-overestimate), the `UNCERT` maps now match the measured sky σ (ratio
-1.0–1.1; up to 1.4 where alignment interpolation smooths the pixels). The
-differential point-to-point scatter is 1.3–2.5× `dmag_err`, more for bright
-stars. The missing term is brightness-independent and follows the
-scintillation estimate:
-
-| Airmass | Extra scatter (V) | Young × 1.5 | Ratio |
-|---------|-------------------|-------------|-------|
-| 1.13–1.14 | 0.0028 | 0.0021 | 1.3 |
-| 1.14–1.19 | 0.0023 | 0.0022 | 1.0 |
-| 1.19–1.30 | 0.0024 | 0.0025 | 1.0 |
-| 1.30–1.54 | 0.0048 | 0.0032 | 1.5 (thin clouds at the end of the night) |
-
-B agrees (ratios 0.9–1.3 below X = 1.3).
-
-**Scintillation term — done** (`analyze.scintillation`,
-`scintillation_noise=True`, telescope catalog `data/telescopes.json`). Rerun
-of the photometry with it: scatter / `dmag_err` per airmass bin is
-0.96–1.08 (V) and 0.97–1.07 (B) below X = 1.3, and 1.3 above (thin clouds
-at the end of the night, not flagged). That remainder is what the ensemble
-excess-RMS floor below has to cover.
-
-**Direction:** `mag_err_inflated` for the transformed product (optional ZP
-floor); `dmag_err = \sqrt{\sigma_{\mathrm{OOI}}^2 + \sigma_{\mathrm{ens}}^2 +
-\sigma_{\mathrm{ens,exc}}^2}` for the differential product. Periodograms use
-the product they are run on.
-
-### Residuals vs observables — done
-
-`light_curves.ecsv` carries `fwhm` (frame median, px), `sky` (frame median
-per pixel before the background subtraction), `x` / `y` (per filter; the
-extraction writes `fwhm_image` / `sky_background` as photometry columns,
-the bridge keeps `x_fit` / `y_fit` / … per filter). Sheet
-`diagnostics/lightcurves/residuals_vs_observables_<name>_<filter>`: OOI and
-a check star (quietest non-ensemble star within ±1 mag), residual minus the
-nightly median vs airmass, FWHM, sky, x, y, time; Theil–Sen slope and
-Spearman ρ. OOI option `transit_duration` (hours) narrows the eclipse
-window (the ±0.05-phase default covered the whole HAT-P-20 night).
-
-HAT-P-20 C7, V, out of transit (T14 = 1.85 h, 65 points, December 2026,
-full C7 run in `run_observables/`, GaiaXP because CDS was down): RMS
-3.8 mmag; significant trends with FWHM (7 mmag over 3.4–6.1 px), y (7 mmag
-over 0.2 px) and airmass (4 mmag over 1.13–1.55), none with the sky. Check
-star: x, ρ = 0.6. Within
-one night every observable follows time (airmass r = 0.93 with time, FWHM
-0.65, sky 0.55), so a single night does not tell them apart; several
-nights or a multi-regressor fit would.
-
-### Residuals vs observables — sensor position and joint fit — done
-
-reduce writes the mapping frame -> aligned grid into every aligned frame
-(`ALGNM11` … `ALGNM23`, `core.alignment_header`; pier flip and crop
-included, `wcs`: affine fit of the WCS mapping, stacks drop it); the
-extraction inverts it to `x_sensor` / `y_sensor`, which replace `x` / `y`
-on the residual sheet. Last column of the sheet and
-`residuals_joint_fit_<name>_<filter>.ecsv`: weighted fit of the residual
-on all observables and the time in the night at once, mmag per 1σ, VIF per
-term (> 10: not separable), one summary line per source in the terminal.
-
-HAT-P-20 C7 (December 2026, `run_sensor/`; WCS copied from `run_v0.7`
-because ASTAP is not installed on the laptop any more): the night has a
-**meridian flip**, so the sensor position has two clusters mirrored at the
-chip centre (OOI x 1520 / 1670 px, check star 1100 / 2100 px). x / y on the
-sensor are then a before/after-flip switch that follows time: VIF 10⁴–10⁶,
-not separable. OOI V: no significant term (single slopes: airmass, FWHM
-look significant); RMS 3.8 -> 3.4 mmag. Check star V: sky
-−3.4 ± 1.2 mmag per σ, RMS 8.9 -> 5.8 mmag; B: OOI none, check star FWHM
-−3.2 ± 0.9 mmag per σ.
-
-### Residuals vs observables — pier side term — done
-
-`pier_flip` per row (alignment mapping rotated by more than 90° against
-the reference; extraction, bridge, `light_curves.ecsv`). With both sides
-among the used points the joint fit takes the pier side as a step (mmag)
-in place of the sensor position; a per-side drift was tried and dropped:
-tracking drift is nearly linear in time, so drift per side plus time
-reproduce the step exactly (VIF ∞). HAT-P-20 C7 (December 2026): check star
-V (x on sensor 1100 / 2100 px) step −16.6 ± 2.6 mmag, VIF 4.9, p = 2·10⁻⁹
-— a flat-field difference between the two sensor regions (cf. the
-day-to-day flat variations of ±1.5–2 %); OOI: flip during the transit, out
-of transit the step follows time (VIF 81). Next: several nights with flips
-at different times; a per-star flat correction would need the step of
-many stars across the field.
-
-### Period search from the table — done
-
-`light_curve_period_search` (`none` default, `lombscargle`, `bls`, `both`;
-`post_processing/period_search.py`) on `dmag` of `light_curves.ecsv`
-(relative flux for Clear), without `flag_outlier` / `flag_saturated` /
-`flag_epoch` points. Lomb–Scargle: FAP (Baluev), semi-amplitude, \(t_0\) at
-the faintest point, \(\sigma_P\) after Horne & Baliunas; BLS (likelihood):
-SDE > 7, depth, duration, mid-transit \(t_0\), \(\sigma_P\) from the peak
-half width; frequency step \(1/(10T)\) resp. \(d_\mathrm{min}/T^2\), at most
-10⁶ trial periods (note to narrow the range beyond ~95 d baseline). Notes:
-fewer than two cycles, one night, daily aliases \(1/|1/P \pm 1\,\mathrm{d}^{-1}|\),
-and for Lomb–Scargle the P/2 trap of eclipsing binaries.
-`tables/period_search.ecsv`, `diagnostics/lightcurves/periodogram_*`
-(periodogram, folds on P and 2P; ephemeris period dashed). Objects
-without `period` / `transit_time` are folded on the significant measured
-period with at least two cycles in the baseline (BLS first, else smallest FAP; `light_curve_period_fold`), both
-products (catalog-transformed and differential), title "measured"; a BLS
-duration also sets the eclipse window of the residual sheet. Tested on
-synthetic data only so far (sinusoid, transit, eclipsing binary with
-unequal minima: both methods find P/2, the 2P fold shows the two minima)
-and on the one-night HAT-P-20 C7 curve (Lomb–Scargle FAP 10⁻⁵⁰ for the
-transit, P 0.12 d < half a baseline: "no period", BLS: no range). Next: a multi-night archive series; enable it in the C7 script.
-
-### Colour vs phase — done
-
-`results/lightcurves/lightcurve_color_phase_<name>_<colour>`
-(`plot_light_curve_color_phase`, with `light_curve_color` and a given or
-measured period; `post_processing/color_phase.py`): both bands and the
-colour against phase (minimum at 0, zoomed to the covered phases), colour
-against brightness with a weighted line and an airmass term. Colour:
-differential `dmag_f1 − dmag_f2` (level from the catalog colour rows),
-catalog colour only without the differential product — on HAT-P-20 the
-catalog colour gave a false slope through the transit (−0.22 ± 0.05),
-the differential one none. Brightness axis: error-weighted mean of both
-bands, whose noise does not correlate with the colour noise; against Δm₂
-alone the band-2 noise fakes a negative slope (−σ²/Var(Δm₂)) on flat
-curves. Slope and airmass term are converted to fixed m₂
-(÷ (1 − w₁ s̄)). HAT-P-20 C7: d(B−V)/dV = +0.09 ± 0.05 (limb darkening:
-transit deeper in B), airmass term −28 ± 5 mmag per airmass (colour
-extinction between object and ensemble). Terminal line per OOI also
-without a period.
-
-### Simple shape benchmark — done
-
-`plot_light_curve_shape_models` (default on; `post_processing/shape_models.py`):
-constant, and with a period (given or measured) a sinusoid and a trapezoid
-minimum (grid in centre ±0.02, total duration — narrowed by
-`transit_duration` / the BLS duration —, ingress fraction) on the
-differential curve; χ²/ν, p, BIC = χ² + k ln N, ΔBIC against the best.
-`diagnostics/lightcurves/shape_models_<name>_<filter>` (models over the
-data, the science PDF stays the data), `tables/shape_fits.ecsv`, a
-terminal line. HAT-P-20 C7 V: trapezoid χ²/ν 0.94, depth 22.8 mmag, 1.85 h;
-constant ΔBIC +996, sinusoid +414. An ensemble star (id 12) also "prefers"
-a trapezoid: its pier-flip step — the benchmark cannot tell systematics
-from the star.
-
-### Pier-flip flat correction — done
-
-HAT-P-20 C7 (archive frames, December 2026), window ±32 min around the
-meridian flip: all stars +16 mmag (V) / +28 mmag (B) fainter (common, FWHM
-3.9 → 4.2 px; cancels in every relative calibration). Star-wise steps
-against that common mode scatter by 29 / 23 mmag (errors ~2 mmag), mostly
-linear in the displacement on the sensor: +21 ± 1 (V) / +16 ± 1 (B) mmag
-per 1000 px in y — an antisymmetric flat error of ~2 % per 1000 px (cf.
-day-to-day flat variations ±1.5–2 %); 15 / 11 mmag left after the
-gradient. The flip rotates the field by 180° about ~(1592, 1063); the OOI
-sits near it (1514, 1031 → 1671, 1096): own step ~1.4 mmag predicted,
-+1.8 measured in `dmag`. The catalog zero point rests on 11–12 stars per
-frame (of 57 GaiaXP candidates): it moves by ~7 mmag → the jump in the
-catalog-transformed curve.
-
-Done: `pier_flip_flat_correction` (`PierFlipFlatStep` after correlation,
-`analyze/pier_flip_flat.py`): per night and filter
-`m = a_star + c_frame + ε(x, y)`, ε odd polynomial about the rotation
-centre (order 3, linear below 25 stars), OOI out, variables clipped;
-`mags_fit` / `flux_fit` / `flux_err` of the night corrected
-(`flat_flip_correction`). HAT-P-20: star-wise steps 24.5 → 7.1 mmag (V),
-19.1 → 8.7 (B); catalog-transformed OOI step +11.7 → +1.2 mmag (V),
-+15.3 → +6.8 (B); catalog steps of all stars 28 → 13 mmag rms (V).
-
-Why only 11–12 of 57 GaiaXP calibrators per frame: detection, not the
-catalog — at `multiplier_background_rms = 10` (20 s) only 50 stars are
-found on all frames of both filters, and `magnitude_range = (12, 15)` cuts
-the brightest well-measured ones (V 11–12). C7 had the same values.
-
-Done: detection threshold 5σ everywhere (package default; C7
-`2_obtain_flux.py` incl. ePSF, `archive_light_curve`, `mk_calib_photometry`).
-HAT-P-20 with 5σ and `magnitude_range = (10.5, 15)`: 94 tracked stars,
-33 calibrators per frame (26–34) instead of 11, catalog step rms 13.5 mmag.
-Noise detections drop out because a star has to be found on (nearly) every
-frame.
-
-### Archive field test HD 229588 — findings (2026-12-22)
-
-Archive run of the field "HD 229588" (Sep 2024, QHY600 4x4, Clear 30 s,
-2 nights, 404 frames, 311 stars on all frames). The pointing target is
-Gaia DR3 4504497623459700992 = **MGAB-V1289** (VSX: EA/HW, HW Vir type,
-P = 0.106832 d, 16.6–19.2 mag g); the archive files the frames under
-HD 229588. Fixed (see CHANGELOG): aligned frames got the reference's
-`DATE-OBS`; forced photometry of the OOI (APER and PSF, default on);
-deep-eclipse outlier flags (runs measured with their faint flanks);
-period ambiguity and red noise; short darks as bias; Clear-only series;
-clear message for an unresolved object name; the `OBJECT` header in the
-plan report; `frame_quality.ecsv` JD from `DATE-OBS`.
-
-Rerun with these fixes: all 404 frames kept (45 with the target forced,
-before 45 frames rejected), the primary eclipse is complete (relative flux
-down to ~0.09, ≈ 2.5 mag, consistent with VSX 16.6–19.2 g; reflection
-effect visible when folded on the VSX period). LS P = 0.1337 d is now
-"period ambiguous" (β = 2.9, Δχ² = 2.9 to the 0.1819 d alias), not
-"usable"; field stars with spurious hour periods are ambiguous too,
-including the EW and VAR stars on daily aliases (explicit daily-alias
-comparison, 2026-12-23).
-
-Open:
-
-- **Period error with night offsets (P3).** Simulation: 3 nights of 4 h,
+- **Period error with night offsets.** Simulation: 3 nights of 4 h,
   P = 0.8 d (~2.5 cycles), 1 % zero-point offsets from night to night:
   in 4 of 25 cases P is 3–4 % off at a quoted `period_err` of 0.1 %
   (Horne & Baliunas ignores the offsets). Fit per-night offsets with the
   sinusoid (linear least squares on night-demeaned sin / cos bases) or
-  inflate the error from the spread between that fit and the plain one. Daily aliases of two nights and the phase coverage are done
-  (compared explicitly, `phase_gap`).
-- **Forced photometry of all tracked stars (P3).** Only the objects of
+  inflate the error from the spread between that fit and the plain one.
+- **Forced photometry of all tracked stars.** Only the objects of
   interest are forced; faint field variables (deep Mira minima) still
   lose frames in the intersection.
-- **OOI position from the frames — not done (decision).** `OBJCTRA` /
-  `OBJCTDEC` is the pointing, not the object: in this field the archive
-  name (HD 229588) and the pointing (the Gaia star) differ, and forced
-  photometry would measure the wrong star under the requested name. The
-  run stops and asks for `ra_object` / `dec_object` instead.
-- The August 2024 part (2x2, Clear/V/R, 172 frames) has neither darks nor
-  bias in the archive and stays unreduced.
+
+Decided, not to do: the OOI position from `OBJCTRA` / `OBJCTDEC` (the
+pointing, not the object; here the archive name and the pointing differ,
+so forced photometry would measure the wrong star). The run asks for
+`ra_object` / `dec_object` instead. The August 2024 part (2x2, 172
+frames) has neither darks nor bias in the archive and stays unreduced.
 
 ### APER vs PSF as two curves (P3)
 
@@ -728,30 +374,6 @@ lower bound.
 **Direction:** needs extraction positions + aperture radius already on the
 run; store a column on the long table. Skip if crowding products are not
 worth the join.
-
-### Aperture correction from growth curve (P3)
-
-APER radii are in FWHM by default (`radii_unit='fwhm'`): **one** radius
-per frame, scaled to that image’s FWHM. What is still missing is a **common
-flux scale**: measure in a relatively small aperture (better SNR, less
-blend) and correct to total light from the growth curve of isolated bright
-stars (DAOPHOT `PHOT` style). One correction **per image**, optionally a
-mild magnitude-dependent curve — not a unique radius per star.
-
-The existing `photometry_radial_growth_curve` diagnostic is a plot of the
-brightest star, not a fitted encircled-energy curve applied to the table.
-
-**Advantages:** small measuring aperture (less neighbour light, less sky)
-while magnitudes stay comparable to catalog / other epochs; seeing changes
-are absorbed in the correction rather than in a huge raw aperture.
-
-**Disadvantages:** needs isolated bright stars and a stable PSF; crowded
-N2 fields are still better as `PSF`; a noisy growth curve injects a
-zero-point error into every star; light curves must freeze the correction
-(per night / visit), not refit from a different star each epoch.
-
-**Direction:** optional, default off. Do after image-adaptive APER is in
-use on a real APER run. Do **not** treat this as per-object Kron/`MAG_AUTO`.
 
 ---
 
@@ -995,7 +617,7 @@ the tiers stay consistent.
 
 ## Remaining analyze bridge
 
-### Drop legacy wide magnitude tables / column `i` — write path done
+### Drop reading of legacy wide magnitude tables / column `i` (P3)
 
 Pipeline and post-process **write** only epoch-native ECSV (``id``).
 ``write_legacy_wide_magnitudes_dat``, ``calibrated_epochs_to_legacy_wide_table``,
@@ -1006,7 +628,7 @@ are removed.
 ``ensure_epoch_native_photometry_table`` accept wide tables with column ``i``.
 N2 ``2b_post_process.py`` prefers ECSV and converts a leftover ``.dat`` on
 input; it does not write wide tables. Keep this dual-read until old course
-``.dat`` files no longer matter, then drop it (P3 below).
+``.dat`` files no longer matter, then drop it.
 
 ---
 
@@ -1051,13 +673,13 @@ Live code is ``calibration/photometer.py`` (``DifferentialPhotometer``) and
 **Direction:** remove the shim once external scripts import from
 ``ost_photometry.analyze.calibration``.
 
-### Remove deprecated `estimate_fwhm` (P3)
+### Remove deprecated `estimate_fwhm` (P3, overdue)
 
 `reduce_main(estimate_fwhm=True)` and `reduce.utilities.estimate_fwhm` are
 deprecated since 0.6.0 (replaced by `measure_frame_quality` /
 `reduce.quality`). The course and auxiliary scripts no longer pass
-`estimate_fwhm` (checked October 2026), so both can go in the next minor
-release.
+`estimate_fwhm` (checked October 2026); planned for 0.7.0 but still in
+0.9.0. Remove both with the next minor release.
 
 ### Small compatibility leftovers (P3)
 
@@ -1065,12 +687,6 @@ release.
   ``post_processing``.
 - ``populate_legacy_calibration_epoch_meta`` / legacy column helpers used only
   for old wide tables — remove with the legacy-wide **read** drop.
-- Deprecated preset aliases (``n2_stack``, ``c7_variable``, …) are **already
-  removed**; use canonical preset names only.
-
-### `old_legacy_function/` — removed
-
-Archived Image-based ZP/plot helpers outside ``src/`` are gone. Do not restore.
 
 ---
 
@@ -1101,29 +717,26 @@ how `camera_info` maps FITS `INSTRUME` / `GAIN` / `READOUTM` / `CCD-TEMP` to
 
 ## Suggested order
 
-1. **Done:** Light curves — residual follow-ups: sensor position, joint residual fit, pier-side step (honest \(\sigma\), residuals vs observables, differential product, quiet ensemble and `flag_epoch` before).
-2. **P2:** Camera catalog — QHY268 system-gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600.
-3. **Done:** Registration tests (axes, `aa_true`, shift outliers; fixed the 2 px offset of `own` and NaN-triggered outlier flags).
-4. **Done:** Registration — backend protocol (`prepare` → `apply` → YAML) and pragmatic unification: every method on the reference grid, `make_big_images` out of the workflow, optional `crop_to_common_coverage`; filter-then-inter-filter kept.
-5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (HiPS fetch hardening is done; do not start with legacy trim or extra survey strings).
-6. **P2:** Diagnostic plots — inventory, per-epoch plots as overview + examples, merge duplicates, tiers, explanations for students (see *Diagnostic plots*). Light curves: calibrator count (5σ), period search, colour vs phase, shape benchmark, pier-flip flat correction done.
-7. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
-8. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
-9. **P3:** Light curves — period error with night offsets, forced photometry of all tracked stars (HD 229588 follow-ups).
-10. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
-11. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
-12. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only after the pragmatic path, and only if course filenames are agreed).
-13. **P3:** Star-wise k″ fit (optional alternative to mk_calib campaign).
-14. **P3:** OST filter throughput → synphot Vega↔AB offsets.
-15. **P3:** Drop remaining **read** support for legacy wide tables / column `i` (adapter dual-read), when old `.dat` files no longer matter; drop related legacy meta helpers.
-16. **P3:** Remove `differential_photometry` deprecation shim once imports use `analyze.calibration`; remove deprecated `estimate_fwhm`.
-17. **P3:** Mag vs. uncertainty optional ylim / source-Poisson term, only if the log-scale QC is still hard to read.
-18. **P3:** CMD colour window for the isochrone fit (`color_fit_range`), when a mag-only cut is not enough.
-19. **P3:** Hess / density underlay on crowded CMDs (default off).
-20. **P3:** Parse isochrone headers — only if not already done by the loader overhaul.
-21. **P3:** Discrete age×\(Z\) map / MCMC, after the new loader exists.
-22. **P3:** Interactive supervisor CMD (optional GUI; batch/PDF stay static).
-23. **P3:** Aperture correction from growth curve (optional APER; one correction per image, not per star).
-24. **P2:** Reduce user guide (`reduce_main` option catalogue).
-25. **P3:** Archive pipeline — write mount sessions back to the archive.
-26. **On utilities changes:** extract only the affected area of `reduce/utilities.py`.
+1. **P2:** Aperture correction across the field — more examples (other C7 nights with and without a flip, N2, T CrB bin 1/2, other cameras, PSF); then decide on `pier_flip_flat_correction` as the default.
+2. **P2:** Light curves — night comparison with the differential product; period search on a multi-night archive series (C7 default stays off).
+3. **P2:** Confusion in PSF photometry — blank-position check and `confusion_bias` for PSF.
+4. **P2:** Diagnostic plots — inventory, per-epoch plots as overview + examples, merge duplicates, tiers, explanations for students.
+5. **P2:** Difference images — internal night template + detection/linking + `diff_candidates.ecsv` (do not start with legacy trim or extra survey strings).
+6. **P2:** Overhaul isochrone handling (refresh grids, fetch+cache, named-column loaders) **and** split `plots/cmds.py` in the same pass.
+7. **P2:** Camera catalog — QHY268 system gain vs GAIN (all readout modes), then dark current for 485C / 462 / ASI2600 (needs digitized curves).
+8. **P2:** Reduce user guide (`reduce_main` option catalogue).
+9. **P2:** Split `extraction.py` only when touching that area; keep script-facing APIs stable.
+10. **P3:** Light curves — period error with night offsets, forced photometry of all tracked stars, `flag_epoch` in the folded binning.
+11. **P3:** Light curves — APER vs PSF amplitude, mag/colour-matched ensemble, aperture blend fraction.
+12. **P3:** Remaining bright-star excess (PSF per position).
+13. **P3:** Difference images — ZOGY backend; RASA field-wise HiPS cache / tiles; separate monitoring preset.
+14. **P3:** Registration — thin method zoo; then `shift_method="drizzle"`; optional global single-grid alignment (only if course filenames are agreed).
+15. **P3:** Star-wise k″ fit (optional alternative to mk_calib campaign).
+16. **P3:** OST filter throughput → synphot Vega↔AB offsets.
+17. **P3:** Remove deprecated `estimate_fwhm` (overdue) and the `differential_photometry` shim; drop **read** support for legacy wide tables / column `i` with its meta helpers when old `.dat` files no longer matter.
+18. **P3:** Mag vs. uncertainty optional ylim / source-Poisson term, only if the log-scale QC is still hard to read.
+19. **P3:** CMD — colour window for the fit, Hess underlay, header parsing (inside the loader overhaul), age×\(Z\) map / MCMC, interactive supervisor CMD.
+20. **P3:** Pipeline architecture — optional hard prerequisites, checkpoint / resume.
+21. **P3:** Archive pipeline — write mount sessions back to the archive.
+22. **On every ccdproc release:** run the weighted-average check (see Reduce).
+23. **On utilities changes:** extract only the affected area of `reduce/utilities.py`.
