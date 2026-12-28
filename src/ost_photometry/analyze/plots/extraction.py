@@ -189,7 +189,13 @@ def plot_aperture_correction_surface(
     kind = "quadratic" if surface["order"] == 2 else "linear"
     p_value = surface.get("p_value", float("nan"))
     p_text = f", p = {p_value:.1g}" if np.isfinite(p_value) else ""
-    status = "" if surface.get("applied", True) else "\nnot significant: NOT applied"
+    if surface.get("applied", True):
+        status = ""
+    elif surface.get("crowded", False):
+        status = (f"\ncrowded field (blank-aperture noise "
+                  f"{surface.get('blank_noise_factor', float('nan')):.1f}x): NOT applied")
+    else:
+        status = "\nnot significant: NOT applied"
     ax_map.set_title(f"fitted surface ({kind}, {surface['n']} stars{p_text}): "
                      f"{float(np.ptp(grid)):.0f} mmag across the frame{status}", fontsize=10)
 

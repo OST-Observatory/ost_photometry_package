@@ -349,6 +349,17 @@ SURFACE_MAX_WEIGHT_RATIO = 4.0
 #: stars (crowded fields: neighbour light in the ring) otherwise get a
 #: pattern of noise.
 SURFACE_MAX_P_VALUE = 0.01
+#: Crowded fields: the surface is not applied when the noise of blank
+#: apertures of the large radius (``r_large``, on the image with the stars,
+#: placed where an isolated star of the fit could sit) exceeds this multiple
+#: of the uncertainty-map prediction. Unresolved faint stars then dominate
+#: ``q``; in a cluster their light follows the cluster and the fit takes it
+#: for a PSF change (significant, but wrong). Measured (1 / 2.5 / 4 FWHM):
+#: uncrowded frames 0.98–1.42 (HAT-P-20, T CrB, also dense but resolved),
+#: NGC 7789 stacks 2.4–2.9, single frames 1.4–2.1, a Galactic-plane field
+#: 2.1–2.5. On the high side of the gap: switching off a real surface
+#: (up to 130 mmag on HAT-P-20) costs more than a wrong one (a few mmag).
+SURFACE_MAX_BLANK_NOISE_FACTOR = 2.0
 
 
 def _surface_basis(u: np.ndarray, v: np.ndarray, order: int) -> np.ndarray:
@@ -398,6 +409,8 @@ def aperture_correction_surface(
     source_mask: np.ndarray | None = None,
     min_snr: float = 50.0,
     clip_sigma: float = 3.0,
+    blank_separation: float | None = None,
+    check_crowding: bool = True,
 ) -> dict:
     """Position dependence of the aperture correction across one frame.
 
@@ -416,13 +429,20 @@ def aperture_correction_surface(
     correction). Positions are clamped to the box of the fitted stars (no
     extrapolation). Applied only when significant against a constant
     (weighted F-test, ``p_value`` < :data:`SURFACE_MAX_P_VALUE`); the
-    quadratic terms only when significant against the plane.
+    quadratic terms only when significant against the plane. With
+    ``check_crowding``, not applied in crowded fields either: the noise of
+    blank apertures of radius ``r_large`` (:func:`background_noise`, at
+    least ``blank_separation`` from every source, default
+    ``isolation_radius``, else ``r_out``: where a star of the fit could sit)
+    above :data:`SURFACE_MAX_BLANK_NOISE_FACTOR` × the uncertainty-map
+    prediction (unresolved stars in ``q``).
 
     Keys: ``offset`` (mag per source, to subtract: brighter where more
     light falls outside the aperture; zeros when not applied),
     ``offset_err`` (prediction error, mag), ``order`` (−1: too few stars;
     else the order of the fitted surface), ``applied``, ``p_value``,
-    ``n``, ``rms_before`` /
+    ``blank_noise_factor`` (NaN: not checked or too few blank positions),
+    ``crowded``, ``n``, ``rms_before`` /
     ``rms_after`` (robust scatter of q about its median / the surface);
     for the diagnostic plot (:func:`surface_offset`): ``fit_x``,
     ``fit_y``, ``fit_q`` (q of the candidate stars minus the level),
@@ -436,6 +456,7 @@ def aperture_correction_surface(
     n_src = x.size
     out = {"offset": np.zeros(n_src), "offset_err": np.zeros(n_src), "order": -1, "n": 0,
            "applied": False, "p_value": float("nan"),
+           "blank_noise_factor": float("nan"), "crowded": False,
            "rms_before": float("nan"), "rms_after": float("nan")}
     flux = np.asarray(flux_measured, dtype=float)
     err = np.asarray(flux_err, dtype=float)
@@ -549,7 +570,19 @@ def aperture_correction_surface(
                 "fit_x": x[idx], "fit_y": y[idx], "fit_q": q - level, "fit_used": keep})
     out["order"] = order
     out["p_value"] = p_value
-    out["applied"] = bool(p_value < SURFACE_MAX_P_VALUE)
+    if check_crowding:
+        finite = np.isfinite(x) & np.isfinite(y)
+        blank = background_noise(
+            data, sigma_map, np.column_stack([x[finite], y[finite]]), r_large, r_in, r_out,
+            min_separation=float(
+                blank_separation if blank_separation is not None
+                else isolation_radius if isolation_radius is not None else r_out
+            ),
+            mask=mask, source_mask=source_mask,
+        )
+        out["blank_noise_factor"] = float(blank["factor"])
+        out["crowded"] = bool(blank["factor"] > SURFACE_MAX_BLANK_NOISE_FACTOR)
+    out["applied"] = bool(p_value < SURFACE_MAX_P_VALUE) and not out["crowded"]
     if out["applied"]:
         #   evaluate at every source, clamped to the box of the fitted stars
         out["offset"], out["offset_err"] = surface_offset(out, x, y, cov=cov)
@@ -780,6 +813,7 @@ __all__ = [
     "background_noise",
     "confusion_bias",
     "STAR_LIKE_SEPARATION_FWHM",
+    "SURFACE_MAX_BLANK_NOISE_FACTOR",
     "saturated_sources",
     "source_disk_mask",
     "total_flux_correction",

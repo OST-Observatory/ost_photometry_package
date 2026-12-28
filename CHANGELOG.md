@@ -31,7 +31,13 @@ section of this file.
   is applied only when it fits significantly better than a constant
   (weighted F-test, p < 0.01; quadratic terms only when significant
   against the plane); otherwise the plot says "NOT applied" (`p_value`,
-  `applied` in the result).
+  `applied` in the result). Nor in crowded fields: when blank apertures of
+  radius r_in, placed where an isolated star of the fit could sit, scatter
+  more than 2 × the uncertainty-map prediction (unresolved stars in the
+  reference flux; `blank_noise_factor`, `crowded`). Measured: HAT-P-20 and
+  T CrB (also dense, but resolved) 1.0–1.45, NGC 7789 stacks 2.4–4.1, a
+  Galactic-plane field 2.1–2.5; there the surface followed the cluster
+  light and made the catalog residuals worse.
 
 - **Forced photometry of the objects of interest** (`forced_photometry_ooi`,
   default on): an object the finder misses on a frame is measured at its

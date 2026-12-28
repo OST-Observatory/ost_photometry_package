@@ -286,10 +286,24 @@ Stack headers:
     follows the star density; there the surface did not reduce the star
     scatter (V: 24.8 → 27.5 mmag) and made the catalog residuals worse.
     On HAT-P-20 every sampled frame passes (p < 10⁻⁴).
-  - *Crowded stacks:* switch it off (`aperture_correction_surface=False`,
-    as in the N2 scripts). With PSF photometry the significance test does
-    not catch it (NGC 7789 B: applied, catalog residuals 20.4 → 23.9 mmag);
-    measuring `q` with the neighbours subtracted did not help (see TODO).
+  - *Crowded fields:* not applied when the noise of blank apertures of
+    radius r_in (`background_noise` on the frame, at least the isolation
+    radius r_out + r from every source: where a star of the fit could sit)
+    exceeds 2 × the uncertainty-map prediction
+    (`SURFACE_MAX_BLANK_NOISE_FACTOR`; result keys `blank_noise_factor`,
+    `crowded`). Unresolved faint stars then dominate `q`, and in a cluster
+    their light follows the cluster, so the fit takes it for a PSF change.
+    The significance test alone does not catch it: with PSF photometry
+    NGC 7789 B was applied (p = 4·10⁻⁵) and made the catalog residuals
+    worse (20.4 → 23.9 mmag); now it is rejected as crowded. Measured factor: HAT-P-20 1.2–1.45, T CrB 1.0–1.1
+    (a dense Milky Way field, but resolved: the count of detected
+    neighbours does not separate the cases), NGC 7789 stacks 2.4–4.1, its
+    single frames 1.4–2.1, a Galactic-plane field (HD 229588) 2.1–2.5.
+    The limit sits on the high side of the gap: switching off a real
+    surface (HAT-P-20: up to 130 mmag) costs more than a wrong one in a
+    cluster (a few mmag). The N2 scripts also switch the surface off
+    explicitly (`aperture_correction_surface=False`). Measuring `q` with
+    the neighbours subtracted did not help (see TODO).
 - **Neighbour light:** `neighbour_flux_fraction` is the light of the
   detected neighbours inside the measurement radius (Moffat with the image
   FWHM and the β of the growth curve) as a fraction of the star's flux;

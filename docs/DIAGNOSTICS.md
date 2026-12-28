@@ -83,7 +83,10 @@ and after the surface. A range of a few mmag is harmless; tens of mmag
 magnitudes would carry a gradient across the field that changes with the
 seeing. The title gives the p-value against a constant; a surface that is
 not significant (p ≥ 0.01: few or noisy stars) is shown with "NOT applied"
-and leaves the magnitudes unchanged. Per-source values: `aperture_correction_position` and
+and leaves the magnitudes unchanged; so is one in a crowded field ("crowded
+field (blank-aperture noise N×)": blank r_in apertures scatter more than
+2 × the uncertainty map, unresolved stars in the reference flux; the
+terminal log gives the factor). Per-source values: `aperture_correction_position` and
 `aperture_correction_position_err` in the photometry tables.
 
 In **multi-image** extraction, frames that fail ePSF construction (too few

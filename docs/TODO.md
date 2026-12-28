@@ -105,7 +105,7 @@ the night; the curvature is common. Findings on the way:
 - N2 NGC 7789 stack (crowded, 1-FWHM aperture): with APER the surface did
   not lower the star scatter (V 24.8 → 27.5 mmag) and made the catalog
   residuals worse (26.7 → 30.3 mmag); the test now rejects it (p = 0.07 /
-  0.03). **Open (P2):** with PSF photometry the star scatter of q is
+  0.03). With PSF photometry the star scatter of q is
   64–72 mmag (neighbour light in the ring at 1–2.5 FWHM follows the star
   density); V is rejected (p = 0.011), B is applied (p = 4·10⁻⁵) and worsens
   the catalog residuals (20.4 → 23.9 mmag). Tried (December 2026, not
@@ -119,15 +119,24 @@ the night; the curvature is common. Findings on the way:
   V better). PSF: the scatter of q stays at 65–70 mmag, so it is not
   neighbour light. A threshold on the intrinsic scatter of q does not
   separate the cases (N2 APER 25–27 mmag, HAT-P-20 25–42 mmag) and drops
-  the correction on poor frames with real gradients (T CrB). Remaining
-  option: switch the surface off for crowded stacks (N2 scripts, or
-  automatically from a crowding measure).
+  the correction on poor frames with real gradients (T CrB). Done
+  (December 2026): the N2 scripts switch the surface off, and the pipeline
+  does not apply it in crowded fields — noise of blank r_in apertures at
+  the isolation distance > 2 × the uncertainty map (pipeline: HAT-P-20
+  1.22–1.45, T CrB mixed binning 0.98–1.12, N2 stacks B 2.9 / V 4.1;
+  scratch script on the same frames: HAT-P-20 ≤ 1.42, N2 single frames
+  1.4–2.1, HD 229588 2.1–2.5). A count of detected neighbours does not
+  separate the cases (T CrB is denser than the N2 stack but resolved), nor
+  does the correlation of q with the local density or sky. PSF on the N2
+  stacks: B (p = 4·10⁻⁵, before applied) and V now rejected as crowded
+  (2.9 / 3.6). Without ground truth: fields between 1.5 and 2 (N2 single
+  frames).
 - The pipeline excludes a star with a single masked pixel in its aperture
   (`aperture_masked_fraction > 0`). On the old T CrB 2024-08-15 frames
   (October 2025 reduction, large ccdmask mask) that left fewer than 10
   stars on 28 of 30 V frames.
 
-Still to do: the crowded PSF case above, an archive field with another
+Still to do: an archive field with another
 camera, and the pipeline off / on comparison (bright-star ratio) on a
 second night with a current reduction.
 

@@ -70,6 +70,7 @@ from .models import ImageSeries
 from .photometry_quality import (
     BLEND_FRACTION,
     STAR_LIKE_SEPARATION_FWHM,
+    SURFACE_MAX_BLANK_NOISE_FACTOR,
     annulus_sky,
     aperture_correction,
     aperture_flux_errors,
@@ -397,6 +398,14 @@ def _extraction_quality(
             f"{surface['n']} stars): {1000 * float(np.ptp(position)):.1f} mmag range, star scatter "
             f"{1000 * surface['rms_before']:.1f} -> {1000 * surface['rms_after']:.1f} mmag, "
             f"p = {surface['p_value']:.1g}"
+        )
+    elif surface is not None and surface.get("crowded", False):
+        _log(
+            f"Aperture correction across the field: crowded field (noise of blank "
+            f"apertures at r = {r_in:.1f} px {surface['blank_noise_factor']:.1f}x the "
+            f"uncertainty map, limit {SURFACE_MAX_BLANK_NOISE_FACTOR:.1f}: unresolved stars "
+            f"in the reference flux); not applied ({surface['n']} stars, "
+            f"p = {surface['p_value']:.2g})."
         )
     elif surface is not None and surface["order"] >= 0:
         _log(

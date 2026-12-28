@@ -257,14 +257,16 @@ def test_aperture_correction_surface_follows_a_psf_that_changes_across_the_field
                                       isolation_radius=R_OUT + r_ap)
     assert out["order"] == 2 and out["n"] == xs.size
     assert out["applied"] and out["p_value"] < 1e-6
+    assert not out["crowded"] and out["blank_noise_factor"] < 1.5
     assert np.std(out["offset"] - truth) < 0.005
     assert out["rms_after"] < 0.3 * out["rms_before"]
     assert np.all((out["offset_err"] > 0) & (out["offset_err"] < 0.005))
 
     #   few stars: linear; too few: nothing
     sub = np.arange(0, xs.size, 4)
+    #   (crowding check off: the stars not passed would count as blank-aperture light)
     lin = aperture_correction_surface(data, sigma, xs[sub], ys[sub], flux[sub], err[sub],
-                                      R_IN, R_IN, R_OUT)
+                                      R_IN, R_IN, R_OUT, check_crowding=False)
     assert lin["order"] == 1 and lin["applied"]
     none = aperture_correction_surface(data, sigma, xs[:5], ys[:5], flux[:5], err[:5],
                                        R_IN, R_IN, R_OUT)
@@ -347,3 +349,49 @@ def test_aperture_correction_surface_plot(tmp_path):
     #   a surface that was fitted but not applied is still shown
     flat = dict(out, applied=False, p_value=0.4)
     assert plot_aperture_correction_surface(str(tmp_path), flat, "V_2", file_type="png") is not None
+    crowded = dict(out, applied=False, crowded=True, blank_noise_factor=6.3)
+    assert plot_aperture_correction_surface(str(tmp_path), crowded, "V_3", file_type="png") is not None
+
+
+def test_aperture_correction_surface_not_applied_in_a_crowded_field():
+    """The same PSF change plus many unresolved faint stars: the noise of
+    blank r_in apertures is several times the map prediction, the surface is
+    fitted (shown in the plot) but not applied; without them it is."""
+    from scipy.ndimage import gaussian_filter
+
+    from ost_photometry.analyze.photometry_quality import (
+        SURFACE_MAX_BLANK_NOISE_FACTOR,
+        aperture_correction_surface,
+    )
+
+    rng = np.random.default_rng(31)
+    data, sigma, xs, ys, _fwhms = _frame_varying_psf(rng)
+    size, r_ap = data.shape[0], 3.75
+    pos = np.column_stack([xs, ys])
+
+    def run(image):
+        phot = aperture_photometry(image, CircularAperture(pos, r_ap), error=sigma)
+        sky = annulus_sky(image, sigma, CircularAnnulus(pos, R_IN, R_OUT))
+        flux = np.asarray(phot["aperture_sum"]) - sky["sky"] * np.pi * r_ap**2
+        return aperture_correction_surface(image, sigma, xs, ys, flux, np.asarray(phot["aperture_sum_err"]),
+                                           R_IN, R_IN, R_OUT, isolation_radius=R_OUT + r_ap)
+
+    clean = run(data)
+    assert clean["applied"] and not clean["crowded"]
+    assert clean["blank_noise_factor"] < 1.5
+
+    n_faint = 12000
+    u = rng.uniform(size=n_faint)
+    faint = 100.0 * (1 - u * (1 - 0.01**0.8)) ** (-1 / 0.8)
+    points = np.zeros(data.shape)
+    np.add.at(points, (rng.integers(0, size, n_faint), rng.integers(0, size, n_faint)), faint)
+    crowded = run(data + gaussian_filter(points, 3.75 / 2.3548))
+    assert crowded["crowded"] and not crowded["applied"]
+    assert crowded["blank_noise_factor"] > SURFACE_MAX_BLANK_NOISE_FACTOR
+    assert crowded["order"] >= 1 and np.isfinite(crowded["p_value"])
+    assert not np.any(crowded["offset"]) and not np.any(crowded["offset_err"])
+    #   switched off: the factor is not measured
+    unchecked = aperture_correction_surface(data, sigma, xs, ys, np.ones(xs.size) * 1e5,
+                                            np.ones(xs.size) * 1e3, R_IN, R_IN, R_OUT,
+                                            check_crowding=False)
+    assert np.isnan(unchecked["blank_noise_factor"]) and not unchecked["crowded"]
