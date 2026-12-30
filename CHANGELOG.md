@@ -369,6 +369,12 @@ section of this file.
 
 ### Fixed
 
+- **Reduction memory without flat field**: a unit reduced without a flat
+  (e.g. flats without matching darks) got a full-size unity flat, and every
+  light its own copy of the pixel mask, per frame; all tasks are queued at
+  once, so 204 QHY600 2x2 frames held 21 GB before the first one was
+  reduced (the job was killed by the OOM killer without a message). Now
+  one unity flat per filter and one mask per frame size (peak 10 GB).
 - **Light-curve outliers: deep eclipses** were flagged when only their
   core is beyond the clip (11 points of the MGAB-V1289 primary eclipse at
   35 s cadence, split by a missing epoch). A faint run is now measured with

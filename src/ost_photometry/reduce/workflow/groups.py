@@ -535,6 +535,11 @@ def reduce_unit(
                         add_progress_bar=True)
     scheduled: list[tuple[dict, Path]] = []
     staged = {p.name: p for p in stage_dir.iterdir()}
+    #   one unity flat per filter and one pixel mask per frame size: every
+    #   task is queued at once and keeps its arguments alive until it runs
+    #   (204 frames of 15 Mpx: 25 GB of identical unity flats)
+    unity_flats: dict[tuple[str, tuple[int, int]], CCDData] = {}
+    pixel_masks: dict[tuple[int, int], np.ndarray] = {}
     for row in rows:
         name = frame_link_name(str(row["frame_id"]), str(row.get("file_name")))
         path = staged.get(name)
@@ -549,9 +554,13 @@ def reduce_unit(
             if filt in dict(unit.get("excluded_filters") or {}):
                 report.skipped.append((str(row["frame_id"]), f"filter {filt} excluded"))
                 continue
-            flat_map[filt] = _unity_flat(shape, filt)
-            report.notes.append(f"filter {filt}: reduced without flat field")
-        mask = load_pixel_mask_files(mask_files, shape) if settings.add_hot_bad_pixel_mask else None
+            if (filt, shape) not in unity_flats:
+                unity_flats[(filt, shape)] = _unity_flat(shape, filt)
+                report.notes.append(f"filter {filt}: reduced without flat field")
+            flat_map[filt] = unity_flats[(filt, shape)]
+        if shape not in pixel_masks:
+            mask = load_pixel_mask_files(mask_files, shape) if settings.add_hot_bad_pixel_mask else None
+            pixel_masks[shape] = mask if mask is not None else np.zeros(shape, dtype=bool)
         executor.schedule(
             reduce_light_image,
             args=(str(path), bias, darks, flat_map, unit_dir, reduced_dir),
@@ -569,7 +578,7 @@ def reduce_unit(
                 "sigma_clipping_value_rm_cosmic_rays": settings.sigma_clipping_value_rm_cosmic_rays,
                 "saturation_level": camera.saturation_level,
                 "mask_cosmics": settings.mask_cosmic_rays,
-                "pixel_mask": mask if mask is not None else np.zeros(shape, dtype=bool),
+                "pixel_mask": pixel_masks[shape],
                 "storage_dtype": settings.storage_dtype,
             },
         )

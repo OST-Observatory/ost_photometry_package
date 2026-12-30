@@ -129,8 +129,19 @@ the night; the curvature is common. Findings on the way:
   separate the cases (T CrB is denser than the N2 stack but resolved), nor
   does the correlation of q with the local density or sky. PSF on the N2
   stacks: B (p = 4·10⁻⁵, before applied) and V now rejected as crowded
-  (2.9 / 3.6). Without ground truth: fields between 1.5 and 2 (N2 single
-  frames).
+  (2.9 / 3.6). N2 single frames (40, pipeline, crowding check off): factor
+  1.56–3.70 (4 frames 1.5–2), 18 frames with < 10 surface stars, on the
+  others no surface significant (p ≥ 0.07): there the significance test
+  already decides. NGC 6819 (archive night 2025-07-01, QHY600 2x2, B 30 s
+  / V 8 s, 51 frames each, reduced without flat: the flats were taken at
+  0 °C without darks; q does not depend on the flat): single frames
+  0.92–1.50, every surface significant (60–216 mmag; a single frame
+  correlates with the mean of the others at 0.97–0.99). B stack 1.66
+  (p = 4·10⁻¹¹², 89 mmag), V stack 1.25 (159 mmag): both follow the mean
+  single-frame surface (correlation 0.98 / 1.00, rms difference after
+  scaling 3 / 2 mmag, scale 1.14 / 1.20 from the larger stack FWHM). So at
+  1.66 the surface is real and the limit 2.0 keeps it; a limit of 1.5 would
+  have dropped it. Data: `~/prakt/data_reduction_tests/NGC6819_20250701/`.
 - The pipeline excludes a star with a single masked pixel in its aperture
   (`aperture_masked_fraction > 0`). On the old T CrB 2024-08-15 frames
   (October 2025 reduction, large ccdmask mask) that left fewer than 10
@@ -290,6 +301,16 @@ property/view of `image_list[reference_image_index].wcs` so the two cannot
 diverge. Not required for photometry.
 
 ---
+
+### Memory of the calibration step with many frames (P2)
+
+Multi-epoch runs were stopped by the memory guard (< 12 GB free, about
+20 GB free at the start) right at "Calibration (linear_fit,
+grouping=per_image)", after the extraction: NGC 7789 with 40 single frames
+and NGC 6819 with only 11 + 11 frames (QHY600 2x2, 15 Mpx). Find what the
+calibration step holds per epoch (images, uncertainty maps, plot data?)
+and bound it. Same pattern as the reduction fix of December 2026 (one
+unity flat per frame queued for all 204 tasks at once: 21 GB).
 
 ## Archive pipeline
 
