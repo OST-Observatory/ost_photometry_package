@@ -302,16 +302,6 @@ diverge. Not required for photometry.
 
 ---
 
-### Memory of the calibration step with many frames (P2)
-
-Multi-epoch runs were stopped by the memory guard (< 12 GB free, about
-20 GB free at the start) right at "Calibration (linear_fit,
-grouping=per_image)", after the extraction: NGC 7789 with 40 single frames
-and NGC 6819 with only 11 + 11 frames (QHY600 2x2, 15 Mpx). Find what the
-calibration step holds per epoch (images, uncertainty maps, plot data?)
-and bound it. Same pattern as the reduction fix of December 2026 (one
-unity flat per frame queued for all 204 tasks at once: 21 GB).
-
 ## Archive pipeline
 
 See [ARCHIVE_PIPELINE.md](ARCHIVE_PIPELINE.md).

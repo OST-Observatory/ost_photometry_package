@@ -55,6 +55,41 @@ def test_start_plot_process_starts_child_when_not_daemon():
     proc_cls.assert_called_once()
     child.start.assert_called_once()
     assert result is child
+    par._plot_processes.remove(child)
+
+
+def _sleep_plot(seconds: float) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def test_start_plot_process_bounds_concurrent_plots(monkeypatch):
+    """Per-epoch calibration plots started dozens of processes at once (13 GB
+    on 22 frames): the caller now waits while MAX_PLOT_PROCESSES run."""
+    from ost_photometry.core import parallel as par
+
+    monkeypatch.setattr(par, "MAX_PLOT_PROCESSES", 2)
+    started = []
+    for _ in range(5):
+        started.append(par.start_plot_process(_sleep_plot, (0.3,)))
+        assert len(par._running_plot_processes()) <= 2
+    for process in started:
+        process.join(timeout=10)
+        assert process.exitcode == 0
+    assert par._running_plot_processes() == []
+
+
+def test_start_plot_process_waits_when_memory_is_low(monkeypatch):
+    from ost_photometry.core import parallel as par
+
+    monkeypatch.setattr(par, "available_memory_bytes", lambda: 10)
+    first = par.start_plot_process(_sleep_plot, (0.3,))
+    second = par.start_plot_process(_sleep_plot, (0.0,))
+    #   the second started only after the first had finished
+    assert not first.is_alive() and first.exitcode == 0
+    second.join(timeout=10)
+    assert second.exitcode == 0
 
 
 def _noop() -> None:

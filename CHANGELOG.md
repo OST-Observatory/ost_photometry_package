@@ -369,6 +369,12 @@ section of this file.
 
 ### Fixed
 
+- **Memory of the background plots**: every diagnostic plot ran in its own
+  child process, without a limit; the per-epoch calibration plots of a
+  multi-epoch run started dozens at once (NGC 6819, 22 frames: 13 GB, the
+  memory guard stopped NGC 7789 with 40 frames). At most
+  `MAX_PLOT_PROCESSES` (4) run now, and below 2 GB available memory a new
+  plot waits for a running one (same run: 4 GB, same run time).
 - **Reduction memory without flat field**: a unit reduced without a flat
   (e.g. flats without matching darks) got a full-size unity flat, and every
   light its own copy of the pixel mask, per frame; all tasks are queued at

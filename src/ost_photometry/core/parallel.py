@@ -52,6 +52,43 @@ def workers_for_memory(
     return max(1, min(process_num, int(fraction * available // bytes_per_worker)))
 
 
+#: Plot processes running at the same time. Every plot is a child of the
+#: pipeline process (matplotlib, its own copy of the pages it touches:
+#: 0.3-0.6 GB); unbounded, the per-epoch calibration plots of 22 frames ran
+#: dozens at once and took 13 GB.
+MAX_PLOT_PROCESSES = 4
+#: Below this available memory a new plot waits for a running one.
+PLOT_MIN_AVAILABLE_BYTES = 2 * 1024**3
+
+_plot_processes: list[mp.Process] = []
+
+
+def _running_plot_processes() -> list[mp.Process]:
+    """Drop (and reap) the finished plot processes."""
+    alive = []
+    for process in _plot_processes:
+        if process.is_alive():
+            alive.append(process)
+        else:
+            process.join(timeout=0)
+    _plot_processes[:] = alive
+    return alive
+
+
+def _wait_for_plot_slot() -> None:
+    from multiprocessing.connection import wait
+
+    while True:
+        running = _running_plot_processes()
+        if not running:
+            return
+        if len(running) < MAX_PLOT_PROCESSES:
+            available = available_memory_bytes()
+            if available is None or available >= PLOT_MIN_AVAILABLE_BYTES:
+                return
+        wait([p.sentinel for p in running], timeout=5.0)
+
+
 def start_plot_process(
     target,
     args: tuple[Any, ...] = (),
@@ -59,7 +96,10 @@ def start_plot_process(
 ) -> mp.Process | None:
     """Run a documentary plot without blocking the parent pipeline.
 
-    Starts a child process when the caller is not a daemon. Pool workers
+    Starts a child process when the caller is not a daemon; at most
+    :data:`MAX_PLOT_PROCESSES` at a time (and none beyond the first while
+    less than :data:`PLOT_MIN_AVAILABLE_BYTES` are available): the caller
+    waits for a running one to finish. Pool workers
     (``extract_multiprocessing``) are daemons and cannot spawn children, so
     the plot then runs in the current process.
     """
@@ -67,8 +107,10 @@ def start_plot_process(
     if mp.current_process().daemon:
         target(*args, **kwargs)
         return None
+    _wait_for_plot_slot()
     process = mp.Process(target=target, args=args, kwargs=kwargs)
     process.start()
+    _plot_processes.append(process)
     return process
 
 
